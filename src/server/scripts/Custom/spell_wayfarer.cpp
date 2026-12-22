@@ -5,6 +5,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "DBCStores.h"
 #include "Player.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -156,8 +157,64 @@ class spell_wayfarer_against_the_odds : public AuraScript
     }
 };
 
+// Teaches the abilities that have a level, at that level: every ability of the Wayfarer skill that is not a talent and not
+// known from the start. The levels are in the spell records. A new ability goes on the first free button of the main bar.
+class wayfarer_learning : public PlayerScript
+{
+public:
+    wayfarer_learning() : PlayerScript("wayfarer_learning") { }
+
+    void OnLogin(Player* player, bool /*firstLogin*/) override
+    {
+        Teach(player);
+    }
+
+    void OnLevelChanged(Player* player, uint8 /*oldLevel*/) override
+    {
+        Teach(player);
+    }
+
+private:
+    static constexpr uint32 SKILL_WAYFARER = 789;
+    static constexpr uint8 MAIN_BAR_BUTTONS = 12;
+
+    static void Teach(Player* player)
+    {
+        if (player->GetClass() != CLASS_WAYFARER)
+            return;
+
+        std::vector<SkillLineAbilityEntry const*> const* abilities = GetSkillLineAbilitiesBySkill(SKILL_WAYFARER);
+        if (!abilities)
+            return;
+
+        bool newButton = false;
+        for (SkillLineAbilityEntry const* ability : *abilities)
+        {
+            SpellInfo const* spell = sSpellMgr->GetSpellInfo(ability->Spell);
+            if (!spell || ability->AcquireMethod || GetTalentSpellCost(spell->Id) || spell->SpellLevel > player->GetLevel() || player->HasSpell(spell->Id))
+                continue;
+
+            player->LearnSpell(spell->Id, false);
+            if (!spell->IsPassive())
+                newButton |= AddButton(player, spell->Id);
+        }
+
+        if (newButton && player->IsInWorld())
+            player->SendInitialActionButtons();
+    }
+
+    static bool AddButton(Player* player, uint32 spellId)
+    {
+        for (uint8 button = 0; button < MAIN_BAR_BUTTONS; ++button)
+            if (!player->GetActionButton(button))
+                return player->AddActionButton(button, spellId, ACTION_BUTTON_SPELL) != nullptr;
+        return false;
+    }
+};
+
 void AddSC_wayfarer_spell_scripts()
 {
+    new wayfarer_learning();
     RegisterSpellScript(spell_wayfarer_sidestep);
     RegisterSpellAndAuraScriptPair(spell_wayfarer_heroic_charge, spell_wayfarer_heroic_charge_aura);
     RegisterSpellScript(spell_wayfarer_against_the_odds);
