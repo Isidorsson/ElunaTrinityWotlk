@@ -4234,6 +4234,7 @@ void Spell::EffectSelfResurrect()
     player->SetPower(POWER_MANA, mana);
     player->SetPower(POWER_RAGE, 0);
     player->SetPower(POWER_ENERGY, player->GetMaxPower(POWER_ENERGY));
+    player->SetPower(POWER_FOCUS, player->GetMaxPower(POWER_FOCUS));
 
     player->SpawnCorpseBones();
 }

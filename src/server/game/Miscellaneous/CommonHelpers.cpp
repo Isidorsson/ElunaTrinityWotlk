@@ -237,7 +237,7 @@ static const uint32 PlayerSpecializationIconicSpells[MAX_CLASSES][MAX_TALENT_TRE
         {SPELL_METAMORPHOSIS, SPELL_DEMONIC_EMPOWERMENT, SPELL_SOUL_LINK}, // Demonology
         {SPELL_CHAOS_BOLT, SPELL_CONFLAGRATE, SPELL_SHADOWBURN} // Destruction
     },
-    { // CLASS_UNK
+    { // CLASS_WAYFARER
         {0,0,0},
         {0,0,0},
         {0,0,0}

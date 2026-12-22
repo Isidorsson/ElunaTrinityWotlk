@@ -1634,6 +1634,7 @@ class spell_sha_t3_6p_bonus : public AuraScript
                 break;
             case CLASS_HUNTER:
             case CLASS_ROGUE:
+            case CLASS_WAYFARER:
                 spellId = SPELL_SHAMAN_TOTEMIC_POWER_ATTACK_POWER;
                 break;
             case CLASS_WARRIOR:

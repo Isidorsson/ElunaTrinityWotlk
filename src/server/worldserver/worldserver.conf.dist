@@ -3284,6 +3284,16 @@ ResetDuelHealthMana = 0
 AlwaysMaxWeaponSkill = 0
 
 #
+#    Armor.ByClass
+#        Description: Every class can wear cloth, leather, mail and plate. With this setting an
+#                     item protects as much as the armor type its wearer's class is made for:
+#                     plate on a Mage counts as cloth, cloth on a Warrior counts as plate.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, each item has its own armor value)
+
+Armor.ByClass = 1
+
+#
 #    PvPToken.Enable
 #        Description: Character will receive a token after defeating another character that yields
 #                     honor.

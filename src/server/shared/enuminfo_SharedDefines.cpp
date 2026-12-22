@@ -103,13 +103,14 @@ TC_API_EXPORT EnumText EnumUtils<Classes>::ToString(Classes value)
         case CLASS_SHAMAN: return { "CLASS_SHAMAN", "Shaman", "" };
         case CLASS_MAGE: return { "CLASS_MAGE", "Mage", "" };
         case CLASS_WARLOCK: return { "CLASS_WARLOCK", "Warlock", "" };
+        case CLASS_WAYFARER: return { "CLASS_WAYFARER", "Wayfarer", "" };
         case CLASS_DRUID: return { "CLASS_DRUID", "Druid", "" };
         default: throw std::out_of_range("value");
     }
 }
 
 template <>
-TC_API_EXPORT size_t EnumUtils<Classes>::Count() { return 10; }
+TC_API_EXPORT size_t EnumUtils<Classes>::Count() { return 11; }
 
 template <>
 TC_API_EXPORT Classes EnumUtils<Classes>::FromIndex(size_t index)
@@ -125,7 +126,8 @@ TC_API_EXPORT Classes EnumUtils<Classes>::FromIndex(size_t index)
         case 6: return CLASS_SHAMAN;
         case 7: return CLASS_MAGE;
         case 8: return CLASS_WARLOCK;
-        case 9: return CLASS_DRUID;
+        case 9: return CLASS_WAYFARER;
+        case 10: return CLASS_DRUID;
         default: throw std::out_of_range("index");
     }
 }
@@ -144,7 +146,8 @@ TC_API_EXPORT size_t EnumUtils<Classes>::ToIndex(Classes value)
         case CLASS_SHAMAN: return 6;
         case CLASS_MAGE: return 7;
         case CLASS_WARLOCK: return 8;
-        case CLASS_DRUID: return 9;
+        case CLASS_WAYFARER: return 9;
+        case CLASS_DRUID: return 10;
         default: throw std::out_of_range("value");
     }
 }
@@ -3016,12 +3019,13 @@ TC_API_EXPORT EnumText EnumUtils<SpellFamilyNames>::ToString(SpellFamilyNames va
         case SPELLFAMILY_POTION: return { "SPELLFAMILY_POTION", "Potion", "" };
         case SPELLFAMILY_DEATHKNIGHT: return { "SPELLFAMILY_DEATHKNIGHT", "Death Knight", "" };
         case SPELLFAMILY_PET: return { "SPELLFAMILY_PET", "Pet", "" };
+        case SPELLFAMILY_WAYFARER: return { "SPELLFAMILY_WAYFARER", "Wayfarer", "" };
         default: throw std::out_of_range("value");
     }
 }
 
 template <>
-TC_API_EXPORT size_t EnumUtils<SpellFamilyNames>::Count() { return 15; }
+TC_API_EXPORT size_t EnumUtils<SpellFamilyNames>::Count() { return 16; }
 
 template <>
 TC_API_EXPORT SpellFamilyNames EnumUtils<SpellFamilyNames>::FromIndex(size_t index)
@@ -3043,6 +3047,7 @@ TC_API_EXPORT SpellFamilyNames EnumUtils<SpellFamilyNames>::FromIndex(size_t ind
         case 12: return SPELLFAMILY_POTION;
         case 13: return SPELLFAMILY_DEATHKNIGHT;
         case 14: return SPELLFAMILY_PET;
+        case 15: return SPELLFAMILY_WAYFARER;
         default: throw std::out_of_range("index");
     }
 }
@@ -3067,6 +3072,7 @@ TC_API_EXPORT size_t EnumUtils<SpellFamilyNames>::ToIndex(SpellFamilyNames value
         case SPELLFAMILY_POTION: return 12;
         case SPELLFAMILY_DEATHKNIGHT: return 13;
         case SPELLFAMILY_PET: return 14;
+        case SPELLFAMILY_WAYFARER: return 15;
         default: throw std::out_of_range("value");
     }
 }

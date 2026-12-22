@@ -145,7 +145,7 @@ enum Classes
     CLASS_SHAMAN        = 7, // TITLE Shaman
     CLASS_MAGE          = 8, // TITLE Mage
     CLASS_WARLOCK       = 9, // TITLE Warlock
-    //CLASS_UNK           = 10,
+    CLASS_WAYFARER      = 10, // TITLE Wayfarer
     CLASS_DRUID         = 11 // TITLE Druid
 };
 
@@ -162,6 +162,7 @@ enum Classes
      (1<<(CLASS_SHAMAN-1))       | \
      (1<<(CLASS_MAGE-1))         | \
      (1<<(CLASS_WARLOCK-1))      | \
+     (1<<(CLASS_WAYFARER-1))     | \
      (1<<(CLASS_DRUID-1)))
 
 #define MAX_TALENT_TREES 3
@@ -3680,7 +3681,8 @@ enum SpellFamilyNames
     // 14 - unused
     SPELLFAMILY_DEATHKNIGHT = 15, // TITLE Death Knight
     // 16 - unused
-    SPELLFAMILY_PET         = 17  // TITLE Pet
+    SPELLFAMILY_PET         = 17, // TITLE Pet
+    SPELLFAMILY_WAYFARER    = 18  // TITLE Wayfarer
 };
 
 enum TradeStatus

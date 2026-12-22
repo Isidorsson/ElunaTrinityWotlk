@@ -334,8 +334,8 @@ class spell_item_aura_of_madness : public AuraScript
             { SPELL_MEGALOMANIA, SPELL_PARANOIA, SPELL_MANIC, SPELL_NARCISSISM, SPELL_MARTYR_COMPLEX, SPELL_DEMENTIA },
             //CLASS_WARLOCK
             { SPELL_MEGALOMANIA, SPELL_PARANOIA, SPELL_MANIC, SPELL_NARCISSISM, SPELL_MARTYR_COMPLEX, SPELL_DEMENTIA },
-            //CLASS_UNK
-            { },
+            //CLASS_WAYFARER
+            { SPELL_SOCIOPATH, SPELL_DELUSIONAL, SPELL_KLEPTOMANIA, SPELL_PARANOIA, SPELL_MANIC, SPELL_MARTYR_COMPLEX },
             //CLASS_DRUID
             { SPELL_SOCIOPATH, SPELL_DELUSIONAL, SPELL_KLEPTOMANIA, SPELL_MEGALOMANIA, SPELL_PARANOIA, SPELL_MANIC, SPELL_NARCISSISM, SPELL_MARTYR_COMPLEX, SPELL_DEMENTIA }
         };
@@ -580,8 +580,8 @@ class spell_item_deathbringers_will : public SpellScriptLoader
                     { },
                     //CLASS_WARLOCK
                     { },
-                    //CLASS_UNK
-                    { },
+                    //CLASS_WAYFARER
+                    { Agility, Haste, AttackPower },
                     //CLASS_DRUID
                     { Strength, Agility, Haste }
                 };
@@ -899,6 +899,7 @@ class spell_item_dire_brew : public AuraScript
                 model = gender == GENDER_MALE ? MODEL_CLASS_CLOTH_MALE : MODEL_CLASS_CLOTH_FEMALE;
                 break;
             case CLASS_ROGUE:
+            case CLASS_WAYFARER:
             case CLASS_DRUID:
                 model = gender == GENDER_MALE ? MODEL_CLASS_LEATHER_MALE : MODEL_CLASS_LEATHER_FEMALE;
                 break;
@@ -1109,6 +1110,7 @@ class spell_item_flask_of_the_north : public SpellScript
                 break;
             case CLASS_ROGUE:
             case CLASS_HUNTER:
+            case CLASS_WAYFARER:
                 possibleSpells.push_back(SPELL_FLASK_OF_THE_NORTH_AP);
                 break;
             case CLASS_DRUID:

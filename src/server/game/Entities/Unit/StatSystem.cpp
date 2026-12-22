@@ -229,6 +229,7 @@ bool Player::UpdateAllStats()
     UpdateSpellDamageAndHealingBonus();
     UpdatePowerRegen(POWER_MANA);
     UpdatePowerRegen(POWER_RAGE);
+    UpdatePowerRegen(POWER_FOCUS);
     UpdatePowerRegen(POWER_ENERGY);
     UpdatePowerRegen(POWER_RUNIC_POWER);
     UpdateExpertise(BASE_ATTACK);
@@ -352,6 +353,7 @@ void Player::UpdateAttackPowerAndDamage(bool ranged)
                 val2 = level * 2.0f + GetStat(STAT_AGILITY) - 10.0f;
                 break;
             case CLASS_ROGUE:
+            case CLASS_WAYFARER:
                 val2 = level + GetStat(STAT_AGILITY) - 10.0f;
                 break;
             case CLASS_WARRIOR:
@@ -385,6 +387,7 @@ void Player::UpdateAttackPowerAndDamage(bool ranged)
                 val2 = level * 3.0f + GetStat(STAT_STRENGTH) * 2.0f - 20.0f;
                 break;
             case CLASS_ROGUE:
+            case CLASS_WAYFARER:
                 val2 = level * 2.0f + GetStat(STAT_STRENGTH) + GetStat(STAT_AGILITY) - 20.0f;
                 break;
             case CLASS_HUNTER:
@@ -696,7 +699,7 @@ float const m_diminishing_k[MAX_CLASSES] =
     0.9880f,  // Shaman
     0.9830f,  // Mage
     0.9830f,  // Warlock
-    0.0f,     // ??
+    0.9880f,  // Wayfarer
     0.9720f   // Druid
 };
 
@@ -734,7 +737,7 @@ float const miss_cap[MAX_CLASSES] =
     16.00f,     // Shaman  //?
     16.00f,     // Mage    //?
     16.00f,     // Warlock //?
-    0.0f,       // ??
+    16.00f,     // Wayfarer
     16.00f      // Druid   //?
 };
 
@@ -760,7 +763,7 @@ float const parry_cap[MAX_CLASSES] =
     145.560408f,    // Shaman
     0.0f,           // Mage
     0.0f,           // Warlock
-    0.0f,           // ??
+    145.560408f,    // Wayfarer
     0.0f            // Druid
 };
 
@@ -802,7 +805,7 @@ float const dodge_cap[MAX_CLASSES] =
     145.560408f,    // Shaman
     150.375940f,    // Mage
     150.375940f,    // Warlock
-    0.0f,           // ??
+    145.560408f,    // Wayfarer
     116.890707f     // Druid
 };
 
@@ -925,12 +928,18 @@ static constexpr std::array<std::pair<float, Optional<Rates>>, MAX_POWERS> Power
 {{
     { 0.f,      RATE_POWER_MANA             }, // POWER_MANA
     { -12.5f,   RATE_POWER_RAGE_LOSS        }, // POWER_RAGE,           -1.25 rage per second
-    { 0.f,      std::nullopt                }, // POWER_FOCUS
+    { 5.f,      RATE_POWER_FOCUS            }, // POWER_FOCUS,          +5 Mind per second (Wayfarer)
     { 10.f,     RATE_POWER_ENERGY           }, // POWER_ENERGY,         +10 energy per second
     { 0.f,      std::nullopt                }, // POWER_HAPPINESS
     { 0.f,      std::nullopt                }, // POWER_RUNE
     { -12.5f,   RATE_POWER_RUNICPOWER_LOSS  }  // POWER_RUNIC_POWER,    -1.25 runic power per second
 }};
+
+// These refill at the same speed in and out of combat
+static constexpr bool RegeneratesInCombat(Powers power)
+{
+    return power == POWER_ENERGY || power == POWER_FOCUS;
+}
 
 void Player::UpdatePowerRegen(Powers power)
 {
@@ -944,8 +953,9 @@ void Player::UpdatePowerRegen(Powers power)
     /// @todo possible use of miscvalueb instead of amount
     if (HasAuraTypeWithValue(SPELL_AURA_PREVENT_REGENERATE_POWER, power))
     {
-        SetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(power), power == POWER_ENERGY ? -10.f : 0.f);
-        SetFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER + AsUnderlyingType(power), power == POWER_ENERGY ? -10.f : 0.f);
+        float const stopped = RegeneratesInCombat(power) ? -PowerRegenInfo[AsUnderlyingType(power)].first : 0.f;
+        SetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(power), stopped);
+        SetFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER + AsUnderlyingType(power), stopped);
         return;
     }
 
@@ -980,6 +990,7 @@ void Player::UpdatePowerRegen(Powers power)
             break;
         }
         case POWER_RAGE:
+        case POWER_FOCUS:
         case POWER_ENERGY:
         case POWER_RUNIC_POWER:
         {
@@ -1007,7 +1018,7 @@ void Player::UpdatePowerRegen(Powers power)
     if (power != POWER_MANA)
         result_regen -= PowerRegenInfo[AsUnderlyingType(power)].first;
 
-    if (power == POWER_ENERGY)
+    if (RegeneratesInCombat(power))
         result_regen_interrupted = result_regen;
 
     SetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(power), result_regen);
@@ -1025,7 +1036,7 @@ float Player::GetPowerRegen(Powers power) const
 
     float regen = GetFloatValue((interrupted ? UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER : UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER) + AsUnderlyingType(power));
     if (power != POWER_MANA)
-        regen += (power == POWER_ENERGY || !interrupted) ? PowerRegenInfo[AsUnderlyingType(power)].first : 0.f;
+        regen += (RegeneratesInCombat(power) || !interrupted) ? PowerRegenInfo[AsUnderlyingType(power)].first : 0.f;
 
     return regen;
 }

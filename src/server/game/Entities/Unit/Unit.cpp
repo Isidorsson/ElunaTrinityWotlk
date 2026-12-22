@@ -9463,7 +9463,7 @@ void Unit::SetMaxPower(Powers power, uint32 val)
 
 uint32 Unit::GetCreatePowerValue(Powers power) const
 {
-    // Only hunter pets have POWER_FOCUS and POWER_HAPPINESS
+    // Only hunter pets have POWER_HAPPINESS; POWER_FOCUS is also the Mind of a Wayfarer
     switch (power)
     {
         case POWER_MANA:
@@ -9471,6 +9471,8 @@ uint32 Unit::GetCreatePowerValue(Powers power) const
         case POWER_RAGE:
             return 1000;
         case POWER_FOCUS:
+            if (GetTypeId() == TYPEID_PLAYER)
+                return GetClass() == CLASS_WAYFARER ? 100 : 0;
             return (GetTypeId() != TYPEID_UNIT || !ToCreature()->IsPet() || ToPet()->getPetType() != HUNTER_PET) ? 0 : 100;
         case POWER_ENERGY:
             return 100;

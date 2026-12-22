@@ -4822,7 +4822,7 @@ void Spell::TakePower()
     bool hit = true;
     if (unitCaster->GetTypeId() == TYPEID_PLAYER)
     {
-        if (powerType == POWER_RAGE || powerType == POWER_ENERGY || powerType == POWER_RUNE)
+        if (powerType == POWER_RAGE || powerType == POWER_FOCUS || powerType == POWER_ENERGY || powerType == POWER_RUNE)
         {
             ObjectGuid targetGUID = m_targets.GetUnitTargetGUID();
             if (!targetGUID.IsEmpty())
@@ -4862,6 +4862,14 @@ void Spell::TakePower()
     }
 
     unitCaster->ModifyPower(powerType, -m_powerCost);
+
+    // A Wayfarer who spends nearly all Mind is slower and weaker for a while. Not at exactly 0, because Mind refills all the
+    // time and hardly ever stops there. Heroic Charge takes all of it and does this later.
+    static constexpr uint32 SPELL_WAYFARER_MIND_DOWN = 81109;
+    static constexpr uint32 LEAST_MIND_LEFT = 10;
+    if (powerType == POWER_FOCUS && m_powerCost > 0 && unitCaster->GetTypeId() == TYPEID_PLAYER
+        && unitCaster->GetPower(POWER_FOCUS) < LEAST_MIND_LEFT && !m_spellInfo->HasAttribute(SPELL_ATTR1_DRAIN_ALL_POWER))
+        unitCaster->CastSpell(unitCaster, SPELL_WAYFARER_MIND_DOWN, true);
 
     // Set the five second timer
     if (powerType == POWER_MANA && m_powerCost > 0)

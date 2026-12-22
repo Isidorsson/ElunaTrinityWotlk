@@ -1918,6 +1918,7 @@ void Player::RegenerateAll()
     m_foodEmoteTimerCount += m_regenTimer;
 
     Regenerate(POWER_ENERGY);
+    Regenerate(POWER_FOCUS);
     Regenerate(POWER_MANA);
     Regenerate(POWER_RAGE);
     Regenerate(POWER_RUNIC_POWER);
@@ -2102,6 +2103,9 @@ void Player::ResetAllPowers()
             break;
         case POWER_RAGE:
             SetPower(POWER_RAGE, 0);
+            break;
+        case POWER_FOCUS:
+            SetFullPower(POWER_FOCUS);
             break;
         case POWER_ENERGY:
             SetFullPower(POWER_ENERGY);
@@ -4420,6 +4424,7 @@ void Player::ResurrectPlayer(float restore_percent, bool applySickness)
         SetPower(POWER_MANA, uint32(GetMaxPower(POWER_MANA)*restore_percent));
         SetPower(POWER_RAGE, 0);
         SetPower(POWER_ENERGY, uint32(GetMaxPower(POWER_ENERGY)*restore_percent));
+        SetPower(POWER_FOCUS, uint32(GetMaxPower(POWER_FOCUS)*restore_percent));
     }
 
     // trigger update zone for alive state zone updates
@@ -5161,7 +5166,7 @@ void Player::GetDodgeFromAgility(float &diminishing, float &nondiminishing) cons
          0.021080f, // Shaman
          0.036587f, // Mage
          0.024211f, // Warlock
-         0.0f,      // ??
+         0.020957f, // Wayfarer
          0.056097f  // Druid
     };
     // Crit/agility to dodge/agility coefficient multipliers; 3.2.0 increased required agility by 15%
@@ -5176,7 +5181,7 @@ void Player::GetDodgeFromAgility(float &diminishing, float &nondiminishing) cons
          1.60f/1.15f,    // Shaman
          1.00f/1.15f,    // Mage
          0.97f/1.15f,    // Warlock (?)
-         0.0f,           // ??
+         1.60f/1.15f,    // Wayfarer
          2.00f/1.15f     // Druid
     };
 
@@ -7150,6 +7155,81 @@ ScalingStatValuesEntry const* Player::GetScalingStatValuesFor(ItemTemplate const
     return sScalingStatValuesStore.LookupEntry(ssd_level);
 }
 
+// The armor type a class is made for
+static uint32 GetArmorTypeOfClass(uint8 class_, uint8 level)
+{
+    switch (class_)
+    {
+        case CLASS_DEATH_KNIGHT:
+            return ITEM_SUBCLASS_ARMOR_PLATE;
+        case CLASS_WARRIOR:
+        case CLASS_PALADIN:
+            return level < 40 ? ITEM_SUBCLASS_ARMOR_MAIL : ITEM_SUBCLASS_ARMOR_PLATE;
+        case CLASS_HUNTER:
+        case CLASS_SHAMAN:
+        case CLASS_WAYFARER:
+            return level < 40 ? ITEM_SUBCLASS_ARMOR_LEATHER : ITEM_SUBCLASS_ARMOR_MAIL;
+        case CLASS_ROGUE:
+        case CLASS_DRUID:
+            return ITEM_SUBCLASS_ARMOR_LEATHER;
+        default:
+            return ITEM_SUBCLASS_ARMOR_CLOTH;
+    }
+}
+
+// Armor.ByClass: every class can wear every armor type, and an item protects as much as the same item of the type the
+// class is made for. AIO_Server/ArmorByClass shows the result in the tooltip, so keep the two the same.
+static uint32 GetArmorForClass(ItemTemplate const* proto, uint32 armor, bool scaling, uint8 class_, uint8 level)
+{
+    // How the types compare in item_template, nearly the same for each slot and item level
+    static constexpr float weights[] = { 0.0f, 1.0f, 1.9f, 4.2f, 7.5f };
+
+    uint32 type = proto->GetSubClass();
+    if (proto->GetClass() != ITEM_CLASS_ARMOR || type < ITEM_SUBCLASS_ARMOR_CLOTH || type > ITEM_SUBCLASS_ARMOR_PLATE
+        || proto->GetInventoryType() == INVTYPE_CLOAK || !sWorld->getBoolConfig(CONFIG_ARMOR_BY_CLASS))
+        return armor;
+
+    // Below level 40 ScalingStatValues.dbc has the values of mail for plate and those of leather for mail
+    if (scaling && level < 40 && type >= ITEM_SUBCLASS_ARMOR_MAIL)
+        --type;
+
+    return uint32(std::lround(armor * weights[GetArmorTypeOfClass(class_, level)] / weights[type]));
+}
+
+void Player::_ApplyItemArmor(ItemTemplate const* proto, ScalingStatValuesEntry const* ssv, bool apply)
+{
+    // If set ScalingStatValue armor get it or use item armor
+    uint32 armor = proto->GetArmor();
+    if (ssv)
+    {
+        if (uint32 ssvarmor = ssv->getArmorMod(proto->GetScalingStatValue()))
+            armor = ssvarmor;
+    }
+    else if (armor && proto->GetArmorDamageModifier())
+        armor -= uint32(proto->GetArmorDamageModifier());
+
+    if (armor)
+    {
+        armor = GetArmorForClass(proto, armor, ssv != nullptr, GetClass(), GetLevel());
+
+        UnitModifierFlatType modType = TOTAL_VALUE;
+        if (proto->GetClass() == ITEM_CLASS_ARMOR)
+        {
+            switch (proto->GetSubClass())
+            {
+                case ITEM_SUBCLASS_ARMOR_CLOTH:
+                case ITEM_SUBCLASS_ARMOR_LEATHER:
+                case ITEM_SUBCLASS_ARMOR_MAIL:
+                case ITEM_SUBCLASS_ARMOR_PLATE:
+                case ITEM_SUBCLASS_ARMOR_SHIELD:
+                    modType = BASE_VALUE;
+                break;
+            }
+        }
+        HandleStatFlatModifier(UNIT_MOD_ARMOR, modType, float(armor), apply);
+    }
+}
+
 void Player::_ApplyItemBonuses(ItemTemplate const* proto, uint8 slot, bool apply, bool only_level_scale /*= false*/)
 {
     if (slot >= INVENTORY_SLOT_BAG_END || !proto)
@@ -7158,7 +7238,11 @@ void Player::_ApplyItemBonuses(ItemTemplate const* proto, uint8 slot, bool apply
     ScalingStatDistributionEntry const* ssd = GetScalingStatDistributionFor(*proto);
     ScalingStatValuesEntry const* ssv = GetScalingStatValuesFor(*proto);
     if (only_level_scale && (!ssd || !ssv))
+    {
+        // The armor type of some classes changes with the level
+        _ApplyItemArmor(proto, ssv, apply);
         return;
+    }
 
     for (uint8 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
     {
@@ -7341,34 +7425,7 @@ void Player::_ApplyItemBonuses(ItemTemplate const* proto, uint8 slot, bool apply
         if (int32 spellbonus = ssv->getSpellBonus(proto->GetScalingStatValue()))
             ApplySpellPowerBonus(spellbonus, apply);
 
-    // If set ScalingStatValue armor get it or use item armor
-    uint32 armor = proto->GetArmor();
-    if (ssv)
-    {
-        if (uint32 ssvarmor = ssv->getArmorMod(proto->GetScalingStatValue()))
-            armor = ssvarmor;
-    }
-    else if (armor && proto->GetArmorDamageModifier())
-        armor -= uint32(proto->GetArmorDamageModifier());
-
-    if (armor)
-    {
-        UnitModifierFlatType modType = TOTAL_VALUE;
-        if (proto->GetClass() == ITEM_CLASS_ARMOR)
-        {
-            switch (proto->GetSubClass())
-            {
-                case ITEM_SUBCLASS_ARMOR_CLOTH:
-                case ITEM_SUBCLASS_ARMOR_LEATHER:
-                case ITEM_SUBCLASS_ARMOR_MAIL:
-                case ITEM_SUBCLASS_ARMOR_PLATE:
-                case ITEM_SUBCLASS_ARMOR_SHIELD:
-                    modType = BASE_VALUE;
-                break;
-            }
-        }
-        HandleStatFlatModifier(UNIT_MOD_ARMOR, modType, float(armor), apply);
-    }
+    _ApplyItemArmor(proto, ssv, apply);
 
     // Add armor bonus from ArmorDamageModifier if > 0
     if (proto->GetArmorDamageModifier() > 0)
@@ -11559,43 +11616,10 @@ InventoryResult Player::CanRollForItemInLFG(ItemTemplate const* proto, WorldObje
             return EQUIP_ERR_CANT_EQUIP_SKILL;
     }
 
-    uint8 _class = GetClass();
-
     if (proto->GetClass() == ITEM_CLASS_WEAPON && GetSkillValue(item_weapon_skills[proto->GetSubClass()]) == 0)
         return EQUIP_ERR_PROFICIENCY_NEEDED;
 
-    if (proto->GetClass() == ITEM_CLASS_ARMOR && proto->GetSubClass() > ITEM_SUBCLASS_ARMOR_MISCELLANEOUS && proto->GetSubClass() < ITEM_SUBCLASS_ARMOR_BUCKLER && proto->GetInventoryType() != INVTYPE_CLOAK)
-    {
-        if (_class == CLASS_WARRIOR || _class == CLASS_PALADIN || _class == CLASS_DEATH_KNIGHT)
-        {
-            if (GetLevel() < 40)
-            {
-                if (proto->GetSubClass() != ITEM_SUBCLASS_ARMOR_MAIL)
-                    return EQUIP_ERR_CLIENT_LOCKED_OUT;
-            }
-            else if (proto->GetSubClass() != ITEM_SUBCLASS_ARMOR_PLATE)
-                return EQUIP_ERR_CLIENT_LOCKED_OUT;
-        }
-        else if (_class == CLASS_HUNTER || _class == CLASS_SHAMAN)
-        {
-            if (GetLevel() < 40)
-            {
-                if (proto->GetSubClass() != ITEM_SUBCLASS_ARMOR_LEATHER)
-                    return EQUIP_ERR_CLIENT_LOCKED_OUT;
-            }
-            else if (proto->GetSubClass() != ITEM_SUBCLASS_ARMOR_MAIL)
-                return EQUIP_ERR_CLIENT_LOCKED_OUT;
-        }
-
-        if (_class == CLASS_ROGUE || _class == CLASS_DRUID)
-            if (proto->GetSubClass() != ITEM_SUBCLASS_ARMOR_LEATHER)
-                return EQUIP_ERR_CLIENT_LOCKED_OUT;
-
-        if (_class == CLASS_MAGE || _class == CLASS_PRIEST || _class == CLASS_WARLOCK)
-            if (proto->GetSubClass() != ITEM_SUBCLASS_ARMOR_CLOTH)
-                return EQUIP_ERR_CLIENT_LOCKED_OUT;
-    }
-
+    // Every class can wear every armor type, so the type does not matter for a roll
     return EQUIP_ERR_OK;
 }
 
@@ -23814,6 +23838,7 @@ void Player::ResurrectUsingRequestDataImpl()
 
     SetPower(POWER_RAGE, 0);
     SetFullPower(POWER_ENERGY);
+    SetFullPower(POWER_FOCUS);
 
     SpawnCorpseBones();
 }
