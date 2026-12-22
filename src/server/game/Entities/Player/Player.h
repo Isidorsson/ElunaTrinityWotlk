@@ -472,6 +472,16 @@ enum PlayerExtraFlags
     PLAYER_EXTRA_HAS_RACE_CHANGED           = 0x0200,
     PLAYER_EXTRA_GRANTED_LEVELS_FROM_RAF    = 0x0400,
     PLAYER_EXTRA_LEVEL_BOOSTED              = 0x0800,       // reserved for master branch
+
+    PLAYER_EXTRA_NEUTRAL                    = 0x1000        // belongs to neither side, see PlayerNeutral.cpp
+};
+
+// How two players stand to each other when at least one of them is neutral
+enum class NeutralRelation : uint8
+{
+    None,                                                   // usual rules of the two sides
+    Friend,
+    Enemy
 };
 
 // 2^n values
@@ -992,6 +1002,18 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void SetBeenGrantedLevelsFromRaF() { m_ExtraFlags |= PLAYER_EXTRA_GRANTED_LEVELS_FROM_RAF; }
         bool HasLevelBoosted() const { return (m_ExtraFlags & PLAYER_EXTRA_LEVEL_BOOSTED) != 0; }
         void SetHasLevelBoosted() { m_ExtraFlags |= PLAYER_EXTRA_LEVEL_BOOSTED; }
+
+        // Neutral characters (PlayerNeutral.cpp)
+        bool IsNeutral() const;
+        bool IsNeutralHere() const;                         // false where the two sides fight: battlegrounds, arenas, Wintergrasp
+        void SetNeutral(bool on);
+        static bool CanMixSides(ObjectGuid const& first, ObjectGuid const& second); // one of them is neutral, also while offline
+        NeutralRelation GetNeutralRelation(Player const* other) const;
+        uint32 GetFactionShownTo(Player const* viewer, uint32 faction) const;
+        uint32 GetTaxiTeam() const { return IsNeutral() ? 0 : GetTeam(); } // 0: flight masters of both sides
+        uint32 GetChannelTeam(AreaTableEntry const* zone) const;
+        void UpdateNeutralReactions(uint32 zoneId, bool send = true);
+        void RefreshPlayerRelations();                      // after a change of group, guild, level or side
 
         uint32 GetXP() const { return GetUInt32Value(PLAYER_XP); }
         uint32 GetXPForNextLevel() const { return GetUInt32Value(PLAYER_NEXT_LEVEL_XP); }

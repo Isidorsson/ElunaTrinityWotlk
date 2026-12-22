@@ -196,6 +196,8 @@ class TC_GAME_API Channel
 
         AreaTableEntry const* GetZoneEntry() const { return _zoneEntry; }
 
+        uint32 GetTeam() const { return _channelTeam; }
+
         void JoinChannel(Player* player, std::string const& pass = "");
         void LeaveChannel(Player* player, bool send = true, bool suspend = false);
 

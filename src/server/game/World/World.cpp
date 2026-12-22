@@ -1472,6 +1472,12 @@ void World::LoadConfigSettings(bool reload)
     m_bool_configs[CONFIG_START_ALL_REP] = sConfigMgr->GetBoolDefault("PlayerStart.AllReputation", false);
     m_bool_configs[CONFIG_ALWAYS_MAXSKILL] = sConfigMgr->GetBoolDefault("AlwaysMaxWeaponSkill", false);
     m_bool_configs[CONFIG_ARMOR_BY_CLASS] = sConfigMgr->GetBoolDefault("Armor.ByClass", true);
+    m_bool_configs[CONFIG_NEUTRAL_ENABLE] = sConfigMgr->GetBoolDefault("Neutral.Enable", true);
+    m_bool_configs[CONFIG_NEUTRAL_WAYFARER] = sConfigMgr->GetBoolDefault("Neutral.Wayfarer", true);
+    m_bool_configs[CONFIG_NEUTRAL_FIGHT_ALWAYS] = sConfigMgr->GetBoolDefault("Neutral.FightAlways", true);
+    m_bool_configs[CONFIG_NEUTRAL_FIGHT_IN_CAPITALS] = sConfigMgr->GetBoolDefault("Neutral.FightInCapitals", true);
+    m_bool_configs[CONFIG_NEUTRAL_GUARDS_STAY_OUT] = sConfigMgr->GetBoolDefault("Neutral.GuardsStayOut", true);
+    m_int_configs[CONFIG_NEUTRAL_MIN_FIGHT_LEVEL] = sConfigMgr->GetIntDefault("Neutral.MinFightLevel", 10);
     m_bool_configs[CONFIG_PVP_TOKEN_ENABLE] = sConfigMgr->GetBoolDefault("PvPToken.Enable", false);
     m_int_configs[CONFIG_PVP_TOKEN_MAP_TYPE] = sConfigMgr->GetIntDefault("PvPToken.MapAllowType", 4);
     m_int_configs[CONFIG_PVP_TOKEN_ID] = sConfigMgr->GetIntDefault("PvPToken.ItemID", 29434);

@@ -28,6 +28,16 @@
 static size_t const MAX_CHANNEL_PASS_STR = 31;
 static size_t const MAX_CHANNEL_NAME_STR = 31;
 
+// Channels of a zone belong to the side of the zone for neutral characters
+uint32 WorldSession::GetChannelTeam(uint32 channelId, AreaTableEntry const* zone) const
+{
+    ChatChannelsEntry const* channel = channelId ? sChatChannelsStore.LookupEntry(channelId) : nullptr;
+    if (channel && !(channel->Flags & CHANNEL_DBC_FLAG_GLOBAL))
+        return GetPlayer()->GetChannelTeam(zone);
+
+    return GetPlayer()->GetTeam();
+}
+
 void WorldSession::HandleJoinChannel(WorldPackets::Channel::JoinChannel& packet)
 {
     TC_LOG_DEBUG("chat.system", "CMSG_JOIN_CHANNEL {} ChatChannelId: {}, CreateVoiceSession: {}, Internal: {}, ChannelName: {}, Password: {}",
@@ -44,7 +54,7 @@ void WorldSession::HandleJoinChannel(WorldPackets::Channel::JoinChannel& packet)
             return;
     }
 
-    ChannelMgr* cMgr = ChannelMgr::ForTeam(GetPlayer()->GetTeam());
+    ChannelMgr* cMgr = ChannelMgr::ForTeam(GetChannelTeam(packet.ChatChannelId, zone));
     if (!cMgr)
         return;
 
@@ -112,7 +122,7 @@ void WorldSession::HandleLeaveChannel(WorldPackets::Channel::LeaveChannel& packe
             return;
     }
 
-    if (ChannelMgr* cMgr = ChannelMgr::ForTeam(GetPlayer()->GetTeam()))
+    if (ChannelMgr* cMgr = ChannelMgr::ForTeam(GetChannelTeam(packet.ZoneChannelID, zone)))
     {
         if (Channel* channel = cMgr->GetChannel(packet.ZoneChannelID, packet.ChannelName, GetPlayer(), true, zone))
             channel->LeaveChannel(GetPlayer(), true);

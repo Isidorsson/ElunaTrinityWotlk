@@ -1102,6 +1102,7 @@ class TC_GAME_API WorldSession
         void HandleResurrectResponse(WorldPackets::Misc::ResurrectResponse& packet);
         void HandleSummonResponseOpcode(WorldPacket& recvData);
 
+        uint32 GetChannelTeam(uint32 channelId, AreaTableEntry const* zone) const;
         void HandleJoinChannel(WorldPackets::Channel::JoinChannel& packet);
         void HandleLeaveChannel(WorldPackets::Channel::LeaveChannel& packet);
         void HandleChannelCommand(WorldPackets::Channel::ChannelCommand& packet);

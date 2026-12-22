@@ -1485,7 +1485,8 @@ void Guild::HandleInviteMember(WorldSession* session, std::string_view name)
     if (pInvitee->GetSocial()->HasIgnore(player->GetGUID()))
         return;
 
-    if (!sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD) && pInvitee->GetTeam() != player->GetTeam())
+    if (!sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD) && pInvitee->GetTeam() != player->GetTeam() &&
+        !Player::CanMixSides(pInvitee->GetGUID(), player->GetGUID()))
     {
         SendCommandResult(session, GUILD_COMMAND_INVITE_PLAYER, ERR_GUILD_NOT_ALLIED, name);
         return;
@@ -1528,7 +1529,8 @@ void Guild::HandleInviteMember(WorldSession* session, std::string_view name)
 void Guild::HandleAcceptMember(WorldSession* session)
 {
     Player* player = session->GetPlayer();
-    if (!sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD) &&
+    // with neutral characters the inviter may be of another side than the leader, and the invitation was checked
+    if (!sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD) && !sWorld->getBoolConfig(CONFIG_NEUTRAL_ENABLE) &&
         player->GetTeam() != sCharacterCache->GetCharacterTeamByGuid(GetLeaderGUID()))
         return;
 

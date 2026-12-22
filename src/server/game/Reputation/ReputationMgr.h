@@ -107,6 +107,7 @@ class TC_GAME_API ReputationMgr
 
         ReputationRank const* GetForcedRankIfAny(FactionTemplateEntry const* factionTemplateEntry) const;
         ReputationRank const* GetForcedRankIfAny(uint32 factionId) const;
+        ReputationRank const* GetNeutralRankIfAny(uint32 factionId) const;
 
     public:                                                 // modifiers
         bool SetReputation(FactionEntry const* factionEntry, int32 standing)
@@ -124,6 +125,7 @@ class TC_GAME_API ReputationMgr
         void SetInactive(RepListID repListID, bool on);
 
         void ApplyForceReaction(uint32 faction_id, ReputationRank rank, bool apply);
+        bool SetNeutralReactions(ForcedReactions&& reactions);  // of a neutral character; true when they changed
 
         //! Public for chat command needs
         bool SetOneFactionReputation(FactionEntry const* factionEntry, int32 standing, bool incremental);
@@ -148,6 +150,7 @@ class TC_GAME_API ReputationMgr
         Player* _player;
         FactionStateList _factions;
         ForcedReactions _forcedReactions;
+        ForcedReactions _neutralReactions;                      // apply where no aura forces another rank
         uint8 _visibleFactionCount;
         uint8 _honoredFactionCount;
         uint8 _reveredFactionCount;

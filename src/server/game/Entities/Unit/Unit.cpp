@@ -8746,7 +8746,9 @@ void Unit::AtTargetAttacked(Unit* target, bool canInitialAggro)
     if (myPlayerOwner && targetPlayerOwner && !(myPlayerOwner->duel && myPlayerOwner->duel->Opponent == targetPlayerOwner))
     {
         myPlayerOwner->UpdatePvP(true);
-        myPlayerOwner->SetContestedPvP(targetPlayerOwner);
+        // guards can stay out of the fights of neutral characters
+        if (!sWorld->getBoolConfig(CONFIG_NEUTRAL_GUARDS_STAY_OUT) || myPlayerOwner->GetNeutralRelation(targetPlayerOwner) == NeutralRelation::None)
+            myPlayerOwner->SetContestedPvP(targetPlayerOwner);
         myPlayerOwner->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_ENTER_PVP_COMBAT);
     }
 }
@@ -13572,10 +13574,15 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player const* t
     if (plr && plr->IsInSameRaidWith(target))
         visibleFlag |= UF_FLAG_PARTY_MEMBER;
 
+    // how this player, or the player it belongs to, looks from the side of the receiver
+    Player const* affecting = GetAffectingPlayer();
+    NeutralRelation const relation = affecting ? affecting->GetNeutralRelation(target) : NeutralRelation::None;
+
     Creature const* creature = ToCreature();
     for (uint16 index = 0; index < m_valuesCount; ++index)
     {
         if (_fieldNotifyFlags & flags[index] ||
+            (relation == NeutralRelation::Enemy && index == UNIT_FIELD_BYTES_2 && updateType != UPDATETYPE_VALUES) ||
             ((flags[index] & visibleFlag) & UF_FLAG_SPECIAL_INFO) ||
             ((updateType == UPDATETYPE_VALUES ? _changesMask.GetBit(index) : m_uint32Values[index]) && (flags[index] & visibleFlag)) ||
             (index == UNIT_FIELD_AURASTATE && HasFlag(UNIT_FIELD_AURASTATE, PER_CASTER_AURA_STATE_MASK)))
@@ -13679,7 +13686,17 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player const* t
             // FG: pretend that OTHER players in own group are friendly ("blue")
             else if (index == UNIT_FIELD_BYTES_2 || index == UNIT_FIELD_FACTIONTEMPLATE)
             {
-                if (IsControlledByPlayer() && target != this && sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GROUP) && IsInRaidWith(target))
+                if (relation != NeutralRelation::None)
+                {
+                    if (index == UNIT_FIELD_FACTIONTEMPLATE)
+                        fieldBuffer << uint32(affecting->GetFactionShownTo(target, m_uint32Values[index]));
+                    else if (relation == NeutralRelation::Enemy && sWorld->getBoolConfig(CONFIG_NEUTRAL_FIGHT_ALWAYS))
+                        fieldBuffer << uint32(m_uint32Values[index] | (UNIT_BYTE2_FLAG_UNK1 << 8)); // can be attacked without the PvP flag
+                    else
+                        fieldBuffer << m_uint32Values[index];
+                }
+                // two sides in one group: allowed by the setting, or a neutral character brought them together
+                else if (IsControlledByPlayer() && target != this && IsInRaidWith(target))
                 {
                     FactionTemplateEntry const* ft1 = GetFactionTemplateEntry();
                     FactionTemplateEntry const* ft2 = target->GetFactionTemplateEntry();

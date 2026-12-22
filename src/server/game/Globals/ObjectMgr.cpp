@@ -6848,7 +6848,12 @@ uint32 ObjectMgr::GetNearestTaxiNode(float x, float y, float z, uint32 mapid, ui
 
     for (TaxiNodesEntry const* node : sTaxiNodesStore)
     {
-        if (!node || node->ContinentID != mapid || (!node->MountCreatureID[team == ALLIANCE ? 1 : 0] && node->MountCreatureID[0] != 32981)) // dk flight
+        if (!node || node->ContinentID != mapid)
+            continue;
+
+        // team 0: a neutral character, flies with both sides
+        bool const hasMount = team ? node->MountCreatureID[team == ALLIANCE ? 1 : 0] != 0 : (node->MountCreatureID[0] || node->MountCreatureID[1]);
+        if (!hasMount && node->MountCreatureID[0] != 32981) // dk flight
             continue;
 
         uint32 field = uint32((node->ID - 1) / (sizeof(TaxiMask::value_type) * 8));
@@ -7048,6 +7053,10 @@ WorldSafeLocsEntry const* ObjectMgr::GetClosestGraveyard(float x, float y, float
     GraveyardMapBounds range = GraveyardStore.equal_range(zoneId);
     MapEntry const* map = sMapStore.LookupEntry(MapId);
 
+    // neutral characters use the graveyards of both sides
+    Player const* conditionPlayer = conditionObject ? conditionObject->ToPlayer() : nullptr;
+    bool const anyTeam = conditionPlayer && conditionPlayer->IsNeutralHere();
+
     // not need to check validity of map object; MapId _MUST_ be valid here
     if (range.first == range.second && !map->IsBattlegroundOrArena())
     {
@@ -7084,7 +7093,7 @@ WorldSafeLocsEntry const* ObjectMgr::GetClosestGraveyard(float x, float y, float
 
         // skip enemy faction graveyard
         // team == 0 case can be at call from .neargrave
-        if (data.team != 0 && team != 0 && data.team != team)
+        if (data.team != 0 && team != 0 && data.team != team && !anyTeam)
             continue;
 
         // find now nearest graveyard at other map

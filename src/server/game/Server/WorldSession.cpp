@@ -246,6 +246,19 @@ void WorldSession::SendPacket(WorldPacket const* packet)
     }
 #endif                                                      // !TRINITY_DEBUG
 
+    // neutral characters understand everybody: hand them every message in the universal language
+    std::unique_ptr<WorldPacket> understood;
+    if (packet->GetOpcode() == SMSG_MESSAGECHAT && _player && _player->IsNeutral() && packet->size() > sizeof(uint8) + sizeof(int32))
+    {
+        int32 const language = packet->read<int32>(sizeof(uint8));  // follows the message type
+        if (language != LANG_UNIVERSAL && language != LANG_ADDON)
+        {
+            understood = std::make_unique<WorldPacket>(*packet);
+            understood->put<int32>(sizeof(uint8), LANG_UNIVERSAL);
+            packet = understood.get();
+        }
+    }
+
     sScriptMgr->OnPacketSend(this, *packet);
 
 #ifdef ELUNA

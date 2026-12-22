@@ -2716,6 +2716,14 @@ ReputationRank WorldObject::GetReactionTo(WorldObject const* target) const
                     return REP_FRIENDLY; // return true to allow config option AllowTwoSide.Interaction.Group to work
                                          // however client seems to allow mixed group parties, because in 13850 client it works like:
                                          // return GetFactionReactionTo(GetFactionTemplateEntry(), target);
+
+                // neutral characters stand apart from both sides
+                switch (selfPlayerOwner->GetNeutralRelation(targetPlayerOwner))
+                {
+                    case NeutralRelation::Friend: return REP_FRIENDLY;
+                    case NeutralRelation::Enemy:  return REP_HOSTILE;
+                    default: break;
+                }
             }
 
             // check FFA_PVP
@@ -2996,6 +3004,9 @@ bool WorldObject::IsValidAttackTarget(WorldObject const* target, SpellInfo const
             return true;
 
         if (playerAffectingAttacker->IsFFAPvP() && playerAffectingTarget->IsFFAPvP())
+            return true;
+
+        if (sWorld->getBoolConfig(CONFIG_NEUTRAL_FIGHT_ALWAYS) && playerAffectingAttacker->GetNeutralRelation(playerAffectingTarget) == NeutralRelation::Enemy)
             return true;
 
         return playerAffectingAttacker->HasPvpFlag(UNIT_BYTE2_FLAG_UNK1) ||

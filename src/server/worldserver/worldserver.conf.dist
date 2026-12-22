@@ -3294,6 +3294,57 @@ AlwaysMaxWeaponSkill = 0
 Armor.ByClass = 1
 
 #
+#    Neutral.Enable
+#        Description: Neutral characters belong to neither side. They are chosen with a box on the
+#                     creation screen or with the command ".neutral on". Everybody outside their
+#                     group and guild is an enemy, both capitals are open, and they understand
+#                     all chat. Battlegrounds, arenas and Wintergrasp keep the two sides.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, neutral characters count as members of their race's side)
+
+Neutral.Enable = 1
+
+#
+#    Neutral.Wayfarer
+#        Description: New Wayfarers are always neutral.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, the box on the creation screen decides)
+
+Neutral.Wayfarer = 1
+
+#
+#    Neutral.FightAlways
+#        Description: Neutral characters and other players can attack each other at any time.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, only when the target is flagged for PvP)
+
+Neutral.FightAlways = 1
+
+#
+#    Neutral.FightInCapitals
+#        Description: These fights are allowed in the capitals. Dalaran and Shattrath stay safe.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled)
+
+Neutral.FightInCapitals = 1
+
+#
+#    Neutral.GuardsStayOut
+#        Description: Guards do not step into fights between a neutral character and another player.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled)
+
+Neutral.GuardsStayOut = 1
+
+#
+#    Neutral.MinFightLevel
+#        Description: Neutral characters below this level cannot attack or be attacked by players,
+#                     and players below this level are safe from neutral characters.
+#        Default:     10
+
+Neutral.MinFightLevel = 10
+
+#
 #    PvPToken.Enable
 #        Description: Character will receive a token after defeating another character that yields
 #                     honor.

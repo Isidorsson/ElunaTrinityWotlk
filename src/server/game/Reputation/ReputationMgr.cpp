@@ -184,7 +184,24 @@ ReputationRank const* ReputationMgr::GetForcedRankIfAny(FactionTemplateEntry con
 
 ReputationRank const* ReputationMgr::GetForcedRankIfAny(uint32 factionId) const
 {
-    return Trinity::Containers::MapGetValuePtr(_forcedReactions, factionId);
+    if (ReputationRank const* rank = Trinity::Containers::MapGetValuePtr(_forcedReactions, factionId))
+        return rank;
+
+    return GetNeutralRankIfAny(factionId);
+}
+
+ReputationRank const* ReputationMgr::GetNeutralRankIfAny(uint32 factionId) const
+{
+    return Trinity::Containers::MapGetValuePtr(_neutralReactions, factionId);
+}
+
+bool ReputationMgr::SetNeutralReactions(ForcedReactions&& reactions)
+{
+    if (_neutralReactions == reactions)
+        return false;
+
+    _neutralReactions = std::move(reactions);
+    return true;
 }
 
 void ReputationMgr::ApplyForceReaction(uint32 faction_id, ReputationRank rank, bool apply)
@@ -206,10 +223,13 @@ ReputationFlags ReputationMgr::GetDefaultStateFlags(FactionEntry const* factionE
 
 void ReputationMgr::SendForceReactions()
 {
+    ForcedReactions reactions = _forcedReactions;
+    reactions.insert(_neutralReactions.begin(), _neutralReactions.end());
+
     WorldPacket data;
-    data.Initialize(SMSG_SET_FORCED_REACTIONS, 4+_forcedReactions.size()*(4+4));
-    data << uint32(_forcedReactions.size());
-    for (ForcedReactions::const_iterator itr = _forcedReactions.begin(); itr != _forcedReactions.end(); ++itr)
+    data.Initialize(SMSG_SET_FORCED_REACTIONS, 4+reactions.size()*(4+4));
+    data << uint32(reactions.size());
+    for (ForcedReactions::const_iterator itr = reactions.begin(); itr != reactions.end(); ++itr)
     {
         data << uint32(itr->first);                         // faction_id (Faction.dbc)
         data << uint32(itr->second);                        // reputation rank

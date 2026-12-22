@@ -389,7 +389,6 @@ void Player::CleanupsBeforeDelete(bool finalCleanup)
 
 bool Player::Create(ObjectGuid::LowType guidlow, WorldPackets::Character::CharacterCreateInfo const* createInfo)
 {
-    //FIXME: outfitId not used in player creating
     /// @todo need more checks against packet modifications
 
     Object::_Create(ObjectGuid::Create<HighGuid::Player>(guidlow));
@@ -442,6 +441,12 @@ bool Player::Create(ObjectGuid::LowType guidlow, WorldPackets::Character::Charac
     SetRace(createInfo->Race);
     SetClass(createInfo->Class);
     SetGender(Gender(createInfo->Sex));
+
+    // the creation screen sends its Neutral box in the outfit field, which is always 0 otherwise
+    if (sWorld->getBoolConfig(CONFIG_NEUTRAL_ENABLE))
+        if (createInfo->OutfitId == 1 || (createInfo->Class == CLASS_WAYFARER && sWorld->getBoolConfig(CONFIG_NEUTRAL_WAYFARER)))
+            m_ExtraFlags |= PLAYER_EXTRA_NEUTRAL;
+
     SetPowerType(Powers(powertype), false);
     InitDisplayIds();
     if (sWorld->getIntConfig(CONFIG_GAME_TYPE) == REALM_TYPE_PVP || sWorld->getIntConfig(CONFIG_GAME_TYPE) == REALM_TYPE_RPPVP)
@@ -2293,6 +2298,7 @@ void Player::SetGameMaster(bool on)
     }
 
     UpdateObjectVisibility();
+    RefreshPlayerRelations();
 }
 
 bool Player::CanBeGameMaster() const
@@ -2452,6 +2458,8 @@ void Player::GiveLevel(uint8 level)
     uint8 oldLevel = GetLevel();
     if (level == oldLevel)
         return;
+
+    RefreshPlayerRelations();                               // sent later, with the new level
 
     if (Guild* guild = GetGuild())
         guild->UpdateMemberData(this, GUILD_MEMBER_DATA_LEVEL, level);
@@ -4895,7 +4903,7 @@ void Player::CleanupChannels()
         ch->LeaveChannel(this, false);                     // not send to client, not remove from player's channel list
 
         // delete channel if empty
-        if (ChannelMgr* cMgr = ChannelMgr::ForTeam(GetTeam()))
+        if (ChannelMgr* cMgr = ChannelMgr::ForTeam(ch->GetTeam()))
             if (ch->IsConstant())
                 cMgr->LeftChannel(ch->GetChannelId(), ch->GetZoneEntry());
     }
@@ -4911,8 +4919,9 @@ void Player::UpdateLocalChannels(uint32 newZone)
     if (!current_zone)
         return;
 
-    ChannelMgr* cMgr = ChannelMgr::ForTeam(GetTeam());
-    if (!cMgr)
+    ChannelMgr* cMgr = ChannelMgr::ForTeam(GetChannelTeam(current_zone));
+    ChannelMgr* cMgrGlobal = ChannelMgr::ForTeam(GetTeam());
+    if (!cMgr || !cMgrGlobal)
         return;
 
     for (uint32 i = 0; i < sChatChannelsStore.GetNumRows(); ++i)
@@ -4939,7 +4948,7 @@ void Player::UpdateLocalChannels(uint32 newZone)
         {
             if (!(channelEntry->Flags & CHANNEL_DBC_FLAG_GLOBAL))
             {
-                if (channelEntry->Flags & CHANNEL_DBC_FLAG_CITY_ONLY && usedChannel)
+                if (channelEntry->Flags & CHANNEL_DBC_FLAG_CITY_ONLY && usedChannel && ChannelMgr::ForTeam(usedChannel->GetTeam()) == cMgr)
                     continue;                            // Already on the channel, as city channel names are not changing
 
                 joinChannel = cMgr->GetSystemChannel(channelEntry->ID, current_zone);
@@ -4955,7 +4964,7 @@ void Player::UpdateLocalChannels(uint32 newZone)
                 }
             }
             else
-                joinChannel = cMgr->GetSystemChannel(channelEntry->ID);
+                joinChannel = cMgrGlobal->GetSystemChannel(channelEntry->ID);
         }
         else
             removeChannel = usedChannel;
@@ -4968,7 +4977,8 @@ void Player::UpdateLocalChannels(uint32 newZone)
             removeChannel->LeaveChannel(this, sendRemove, true);                                // Leave old channel
 
             LeftChannel(removeChannel);                                                         // Remove from player's channel list
-            cMgr->LeftChannel(removeChannel->GetChannelId(), removeChannel->GetZoneEntry());    // Delete if empty
+            if (ChannelMgr* oldMgr = ChannelMgr::ForTeam(removeChannel->GetTeam()))
+                oldMgr->LeftChannel(removeChannel->GetChannelId(), removeChannel->GetZoneEntry());  // Delete if empty
         }
     }
 }
@@ -6595,7 +6605,7 @@ bool Player::RewardHonor(Unit* victim, uint32 groupsize, int32 honor, bool pvpto
 
         if (Player* plrVictim = victim->ToPlayer())
         {
-            if (GetTeam() == plrVictim->GetTeam() && !sWorld->IsFFAPvPRealm())
+            if (GetTeam() == plrVictim->GetTeam() && !sWorld->IsFFAPvPRealm() && GetNeutralRelation(plrVictim) != NeutralRelation::Enemy)
                 return false;
 
             uint8 k_level = GetLevel();
@@ -6831,7 +6841,9 @@ void Player::UpdateArea(uint32 newArea)
     else
         RemovePvpFlag(UNIT_BYTE2_FLAG_SANCTUARY);
 
-    uint32 const areaRestFlag = (GetTeam() == ALLIANCE) ? AREA_FLAG_REST_ZONE_ALLIANCE : AREA_FLAG_REST_ZONE_HORDE;
+    uint32 areaRestFlag = (GetTeam() == ALLIANCE) ? AREA_FLAG_REST_ZONE_ALLIANCE : AREA_FLAG_REST_ZONE_HORDE;
+    if (IsNeutral())
+        areaRestFlag = AREA_FLAG_REST_ZONE_ALLIANCE | AREA_FLAG_REST_ZONE_HORDE;
     if (area && area->Flags & areaRestFlag)
         SetRestFlag(REST_FLAG_IN_FACTION_AREA);
     else
@@ -6897,6 +6909,14 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea)
             pvpInfo.IsInHostileArea = false;
             break;
     }
+
+    // the capitals and lands of both sides are open to neutral characters
+    if (IsNeutral() && (zone->FactionGroupMask == AREATEAM_ALLY || zone->FactionGroupMask == AREATEAM_HORDE))
+        pvpInfo.IsInHostileArea = false;
+
+    UpdateNeutralReactions(newZone);
+    if (oldZone != newZone)
+        RefreshPlayerRelations();
 
     // Treat players having a quest flagging for PvP as always in hostile area
     pvpInfo.IsHostile = pvpInfo.IsInHostileArea || HasPvPForcingQuest();
@@ -17501,6 +17521,8 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
         TC_LOG_WARN("entities.player.loading", "Player::LoadFromDB: Player ({}) has invalid taximask ({}) in DB. Forced partial load.", GetGUID().ToString(), fields[22].GetString());
 
     uint32 extraflags = fields[36].GetUInt16();
+    m_ExtraFlags |= extraflags & PLAYER_EXTRA_NEUTRAL;
+    sCharacterCache->UpdateCharacterNeutral(guid, IsNeutral());
 
     _LoadPetStable(fields[37].GetUInt8(), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS));
 
@@ -21253,7 +21275,7 @@ bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc 
     // only one mount ID for both sides. Probably not good to use 315 in case DBC nodes
     // change but I couldn't find a suitable alternative. OK to use class because only DK
     // can use this taxi.
-    uint32 mount_display_id = sObjectMgr->GetTaxiMountDisplayId(sourcenode, GetTeam(), npc == nullptr || (sourcenode == 315 && GetClass() == CLASS_DEATH_KNIGHT));
+    uint32 mount_display_id = sObjectMgr->GetTaxiMountDisplayId(sourcenode, GetTeam(), npc == nullptr || IsNeutral() || (sourcenode == 315 && GetClass() == CLASS_DEATH_KNIGHT));
 
     // in spell case allow 0 model
     if ((mount_display_id == 0 && spellid == 0) || sourcepath == 0)
@@ -21400,7 +21422,7 @@ void Player::SendTaxiNodeStatusMultiple()
             continue;
         if (!creature->HasNpcFlag(UNIT_NPC_FLAG_FLIGHTMASTER))
             continue;
-        uint32 nearestNode = sObjectMgr->GetNearestTaxiNode(creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), creature->GetMapId(), GetTeam());
+        uint32 nearestNode = sObjectMgr->GetNearestTaxiNode(creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), creature->GetMapId(), GetTaxiTeam());
         if (!nearestNode)
             continue;
         WorldPacket data(SMSG_TAXINODE_STATUS, 9);
@@ -22527,6 +22549,7 @@ void Player::SetGroup(Group* group, int8 subgroup)
     }
 
     UpdateObjectVisibility(false);
+    RefreshPlayerRelations();
 }
 
 void Player::SendInitialPacketsBeforeAddToMap()
@@ -22581,6 +22604,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendDirectMessage(loginSetTimeSpeed.Write());
 
     /// SMSG_SET_FORCED_REACTIONS
+    UpdateNeutralReactions(GetZoneId(), false);
     GetReputationMgr().SendForceReactions();
 
     // SMSG_TALENTS_INFO x 2 for pet (unspent points and talents in separate packets...)
@@ -23285,6 +23309,8 @@ float Player::GetReputationPriceDiscount(FactionTemplateEntry const* factionTemp
         return 1.0f;
 
     ReputationRank rank = GetReputationRank(factionTemplate->Faction);
+    if (ReputationRank const* neutralRank = GetReputationMgr().GetNeutralRankIfAny(factionTemplate->Faction))
+        rank = *neutralRank;                                // the client counts with this rank too
     if (rank <= REP_NEUTRAL)
         return 1.0f;
 
@@ -26344,6 +26370,7 @@ void Player::SetInGuild(ObjectGuid::LowType guildId)
 {
     SetUInt32Value(PLAYER_GUILDID, guildId);
     sCharacterCache->UpdateCharacterGuildId(GetGUID(), guildId);
+    RefreshPlayerRelations();
 }
 
 Guild* Player::GetGuild()
