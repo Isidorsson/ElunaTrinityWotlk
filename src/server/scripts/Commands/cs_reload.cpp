@@ -423,6 +423,18 @@ public:
         if (!*args)
             return false;
 
+        std::string_view argsView(args);
+
+        // Support ".reload creature_template all" to reload every creature template from the DB
+        if (argsView == "all")
+        {
+            TC_LOG_INFO("misc", "Reloading all creature templates...");
+            sObjectMgr->LoadCreatureTemplates();
+            sObjectMgr->InitializeQueriesData(QUERY_DATA_CREATURES);
+            handler->SendGlobalGMSysMessage("All creature templates reloaded.");
+            return true;
+        }
+
         for (std::string_view entryStr : Trinity::Tokenize(args, ' ', false))
         {
             uint32 entry = Trinity::StringTo<uint32>(entryStr).value_or(0);
@@ -437,19 +449,20 @@ public:
                 continue;
             }
 
-            CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(entry);
-            if (!cInfo)
-            {
-                handler->PSendSysMessage(LANG_COMMAND_CREATURESTORAGE_NOTFOUND, entry);
-                continue;
-            }
-
             TC_LOG_INFO("misc", "Reloading creature template entry {}", entry);
 
             Field* fields = result->Fetch();
             sObjectMgr->LoadCreatureTemplate(fields);
-            sObjectMgr->CheckCreatureTemplate(cInfo);
+
+            // Fetch from store after loading (works for both new and existing entries)
+            CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(entry);
+            if (cInfo)
+                sObjectMgr->CheckCreatureTemplate(cInfo);
         }
+
+        // Also reload resistances and spells so new entries get their full data
+        sObjectMgr->LoadCreatureTemplateResistances();
+        sObjectMgr->LoadCreatureTemplateSpells();
 
         sObjectMgr->InitializeQueriesData(QUERY_DATA_CREATURES);
         handler->SendGlobalGMSysMessage("Creature template reloaded.");
