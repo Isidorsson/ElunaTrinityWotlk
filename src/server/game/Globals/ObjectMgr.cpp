@@ -30,6 +30,7 @@
 #include "GossipDef.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
+#include "Hash.h"
 #include "InstanceSaveMgr.h"
 #include "InstanceScript.h"
 #include "Language.h"
@@ -501,6 +502,14 @@ void ObjectMgr::LoadCreatureTemplates()
     }
 
     _creatureTemplateStore.reserve(result->GetRowCount());
+
+    // CheckCreatureTemplate fills these, they must not carry over from an earlier load
+    for (uint32 diff = 0; diff < MAX_DIFFICULTY - 1; ++diff)
+    {
+        _difficultyEntries[diff].clear();
+        _hasDifficultyEntries[diff].clear();
+    }
+
     do
     {
         Field* fields = result->Fetch();
@@ -575,6 +584,8 @@ void ObjectMgr::LoadCreatureTemplate(Field* fields)
     creatureTemplate.maxgold        = fields[41].GetUInt32();
     creatureTemplate.AIName         = fields[42].GetString();
     creatureTemplate.MovementType   = fields[43].GetUInt8();
+
+    creatureTemplate.Movement = CreatureMovementData();
     if (!fields[44].IsNull())
         creatureTemplate.Movement.Ground = static_cast<CreatureGroundMovementType>(fields[44].GetUInt8());
 
@@ -740,6 +751,7 @@ void ObjectMgr::LoadCreatureTemplateAddons()
         creatureAddon.pvpFlags                  = fields[7].GetUInt8();
         creatureAddon.emote                     = fields[8].GetUInt32();
         creatureAddon.visibilityDistanceType    = VisibilityDistanceType(fields[9].GetUInt8());
+        creatureAddon.auras.clear();
 
         for (std::string_view aura : Trinity::Tokenize(fields[10].GetStringView(), ' ', false))
         {
@@ -1318,6 +1330,7 @@ void ObjectMgr::LoadCreatureAddons()
         creatureAddon.pvpFlags                  = fields[7].GetUInt8();
         creatureAddon.emote                     = fields[8].GetUInt32();
         creatureAddon.visibilityDistanceType    = VisibilityDistanceType(fields[9].GetUInt8());
+        creatureAddon.auras.clear();
 
         for (std::string_view aura : Trinity::Tokenize(fields[10].GetStringView(), ' ', false))
         {
@@ -2921,12 +2934,10 @@ void ObjectMgr::LoadItemLocales()
     TC_LOG_INFO("server.loading", ">> Loaded {} Item locale strings in {} ms", uint32(_itemLocaleStore.size()), GetMSTimeDiffToNow(oldMSTime));
 }
 
-void ObjectMgr::LoadItemTemplates()
+QueryResult ObjectMgr::QueryItemTemplates()
 {
-    uint32 oldMSTime = getMSTime();
-
     //                                                 0      1       2               3              4        5        6       7          8         9        10        11           12
-    QueryResult result = WorldDatabase.Query("SELECT entry, class, subclass, SoundOverrideSubclass, name, displayid, Quality, Flags, FlagsExtra, BuyCount, BuyPrice, SellPrice, InventoryType, "
+    return WorldDatabase.Query("SELECT entry, class, subclass, SoundOverrideSubclass, name, displayid, Quality, Flags, FlagsExtra, BuyCount, BuyPrice, SellPrice, InventoryType, "
     //                                              13              14           15          16             17               18                19              20
                                              "AllowableClass, AllowableRace, ItemLevel, RequiredLevel, RequiredSkill, RequiredSkillRank, requiredspell, requiredhonorrank, "
     //                                              21                      22                       23               24        25          26             27           28
@@ -2957,7 +2968,538 @@ void ObjectMgr::LoadItemTemplates()
                                              "GemProperties, RequiredDisenchantSkill, ArmorDamageModifier, duration, ItemLimitCategory, HolidayId, ScriptName, DisenchantID, "
     //                                           134        135            136
                                              "FoodType, minMoneyLoot, maxMoneyLoot, flagsCustom FROM item_template");
+}
 
+void ObjectMgr::ReadItemTemplate(Field* fields, ItemTemplate& itemTemplate)
+{
+    uint32 entry = fields[0].GetUInt32();
+
+    itemTemplate.ItemId                    = entry;
+    itemTemplate.Class                     = uint32(fields[1].GetUInt8());
+    itemTemplate.SubClass                  = uint32(fields[2].GetUInt8());
+    itemTemplate.SoundOverrideSubclass     = int32(fields[3].GetInt8());
+    itemTemplate.Name1                     = fields[4].GetString();
+    itemTemplate.DisplayInfoID             = fields[5].GetUInt32();
+    itemTemplate.Quality                   = uint32(fields[6].GetUInt8());
+    itemTemplate.Flags[0]                  = fields[7].GetUInt32();
+    itemTemplate.Flags[1]                  = fields[8].GetUInt32();
+    itemTemplate.BuyCount                  = uint32(fields[9].GetUInt8());
+    itemTemplate.BuyPrice                  = int32(fields[10].GetInt64());
+    itemTemplate.SellPrice                 = fields[11].GetUInt32();
+    itemTemplate.InventoryType             = uint32(fields[12].GetUInt8());
+    itemTemplate.AllowableClass            = fields[13].GetInt32();
+    itemTemplate.AllowableRace             = fields[14].GetInt32();
+    itemTemplate.ItemLevel                 = uint32(fields[15].GetUInt16());
+    itemTemplate.RequiredLevel             = uint32(fields[16].GetUInt8());
+    itemTemplate.RequiredSkill             = uint32(fields[17].GetUInt16());
+    itemTemplate.RequiredSkillRank         = uint32(fields[18].GetUInt16());
+    itemTemplate.RequiredSpell             = fields[19].GetUInt32();
+    itemTemplate.RequiredHonorRank         = fields[20].GetUInt32();
+    itemTemplate.RequiredCityRank          = fields[21].GetUInt32();
+    itemTemplate.RequiredReputationFaction = uint32(fields[22].GetUInt16());
+    itemTemplate.RequiredReputationRank    = uint32(fields[23].GetUInt16());
+    itemTemplate.MaxCount                  = fields[24].GetInt32();
+    itemTemplate.Stackable                 = fields[25].GetInt32();
+    itemTemplate.ContainerSlots            = uint32(fields[26].GetUInt8());
+    itemTemplate.StatsCount                = uint32(fields[27].GetUInt8());
+
+    if (itemTemplate.StatsCount > MAX_ITEM_PROTO_STATS)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large value in statscount ({}), replace by hardcoded limit ({}).", entry, itemTemplate.StatsCount, MAX_ITEM_PROTO_STATS);
+        itemTemplate.StatsCount = MAX_ITEM_PROTO_STATS;
+    }
+
+    for (uint8 i = 0; i < itemTemplate.StatsCount; ++i)
+    {
+        itemTemplate.ItemStat[i].ItemStatType  = uint32(fields[28 + i*2].GetUInt8());
+        itemTemplate.ItemStat[i].ItemStatValue = int32(fields[29 + i*2].GetInt16());
+    }
+
+    itemTemplate.ScalingStatDistribution = uint32(fields[48].GetUInt16());
+    itemTemplate.ScalingStatValue        = fields[49].GetInt32();
+
+    for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
+    {
+        itemTemplate.Damage[i].DamageMin  = fields[50 + i*3].GetFloat();
+        itemTemplate.Damage[i].DamageMax  = fields[51 + i*3].GetFloat();
+        itemTemplate.Damage[i].DamageType = uint32(fields[52 + i*3].GetUInt8());
+    }
+
+    itemTemplate.Armor          = uint32(fields[56].GetUInt16());
+    itemTemplate.HolyRes        = uint32(fields[57].GetUInt8());
+    itemTemplate.FireRes        = uint32(fields[58].GetUInt8());
+    itemTemplate.NatureRes      = uint32(fields[59].GetUInt8());
+    itemTemplate.FrostRes       = uint32(fields[60].GetUInt8());
+    itemTemplate.ShadowRes      = uint32(fields[61].GetUInt8());
+    itemTemplate.ArcaneRes      = uint32(fields[62].GetUInt8());
+    itemTemplate.Delay          = uint32(fields[63].GetUInt16());
+    itemTemplate.AmmoType       = uint32(fields[64].GetUInt8());
+    itemTemplate.RangedModRange = fields[65].GetFloat();
+
+    for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+    {
+        itemTemplate.Effects[i].SpellID              = fields[66 + i * 7].GetInt32();
+        itemTemplate.Effects[i].TriggerType          = uint32(fields[67 + i * 7].GetUInt8());
+        itemTemplate.Effects[i].Charges              = int32(fields[68 + i * 7].GetInt16());
+        itemTemplate.Effects[i].SpellPPMRate         = fields[69 + i * 7].GetFloat();
+        itemTemplate.Effects[i].CoolDownMSec         = fields[70 + i * 7].GetInt32();
+        itemTemplate.Effects[i].SpellCategoryID      = uint32(fields[71 + i * 7].GetUInt16());
+        itemTemplate.Effects[i].CategoryCoolDownMSec = fields[72 + i * 7].GetInt32();
+    }
+
+    itemTemplate.Bonding        = uint32(fields[101].GetUInt8());
+    itemTemplate.Description    = fields[102].GetString();
+    itemTemplate.PageText       = fields[103].GetUInt32();
+    itemTemplate.LanguageID     = uint32(fields[104].GetUInt8());
+    itemTemplate.PageMaterial   = uint32(fields[105].GetUInt8());
+    itemTemplate.StartQuest     = fields[106].GetUInt32();
+    itemTemplate.LockID         = fields[107].GetUInt32();
+    itemTemplate.Material       = int32(fields[108].GetInt8());
+    itemTemplate.Sheath         = uint32(fields[109].GetUInt8());
+    itemTemplate.RandomProperty = fields[110].GetUInt32();
+    itemTemplate.RandomSuffix   = fields[111].GetInt32();
+    itemTemplate.Block          = fields[112].GetUInt32();
+    itemTemplate.ItemSet        = fields[113].GetUInt32();
+    itemTemplate.MaxDurability  = uint32(fields[114].GetUInt16());
+    itemTemplate.Area           = fields[115].GetUInt32();
+    itemTemplate.Map            = uint32(fields[116].GetUInt16());
+    itemTemplate.BagFamily      = fields[117].GetUInt32();
+    itemTemplate.TotemCategory  = fields[118].GetUInt32();
+
+    for (uint8 i = 0; i < MAX_ITEM_PROTO_SOCKETS; ++i)
+    {
+        itemTemplate.Socket[i].Color   = uint32(fields[119 + i*2].GetUInt8());
+        itemTemplate.Socket[i].Content = fields[120 + i*2].GetUInt32();
+    }
+
+    itemTemplate.socketBonus             = fields[125].GetUInt32();
+    itemTemplate.GemProperties           = fields[126].GetUInt32();
+    itemTemplate.RequiredDisenchantSkill = uint32(fields[127].GetInt16());
+    itemTemplate.ArmorDamageModifier     = fields[128].GetFloat();
+    itemTemplate.Duration                = fields[129].GetUInt32();
+    itemTemplate.ItemLimitCategory       = uint32(fields[130].GetInt16());
+    itemTemplate.HolidayId               = fields[131].GetUInt32();
+    itemTemplate.ScriptId                = sObjectMgr->GetScriptId(fields[132].GetString());
+    itemTemplate.DisenchantID            = fields[133].GetUInt32();
+    itemTemplate.FoodType                = uint32(fields[134].GetUInt8());
+    itemTemplate.MinMoneyLoot            = fields[135].GetUInt32();
+    itemTemplate.MaxMoneyLoot            = fields[136].GetUInt32();
+    itemTemplate.FlagsCu                 = fields[137].GetUInt32();
+
+    CheckItemTemplate(itemTemplate);
+
+    // Load cached data
+    itemTemplate._LoadTotalAP();
+}
+
+void ObjectMgr::CheckItemTemplate(ItemTemplate& itemTemplate)
+{
+    uint32 entry = itemTemplate.ItemId;
+    bool enforceDBCAttributes = sWorld->getBoolConfig(CONFIG_DBC_ENFORCE_ITEM_ATTRIBUTES);
+
+    ItemEntry const* dbcitem = sItemStore.LookupEntry(entry);
+
+    if (dbcitem)
+    {
+        if (itemTemplate.Class != dbcitem->ClassID)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct class {}, must be {} .", entry, itemTemplate.Class, dbcitem->ClassID);
+            if (enforceDBCAttributes)
+                itemTemplate.Class = dbcitem->ClassID;
+        }
+
+        if (itemTemplate.SoundOverrideSubclass != dbcitem->SoundOverrideSubclassID)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct SoundOverrideSubclass ({}), must be {} .", entry, itemTemplate.SoundOverrideSubclass, dbcitem->SoundOverrideSubclassID);
+            if (enforceDBCAttributes)
+                itemTemplate.SoundOverrideSubclass = dbcitem->SoundOverrideSubclassID;
+        }
+        if (itemTemplate.Material != dbcitem->Material)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct material ({}), must be {} .", entry, itemTemplate.Material, dbcitem->Material);
+            if (enforceDBCAttributes)
+                itemTemplate.Material = dbcitem->Material;
+        }
+        if (itemTemplate.InventoryType != dbcitem->InventoryType)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct inventory type ({}), must be {} .", entry, itemTemplate.InventoryType, dbcitem->InventoryType);
+            if (enforceDBCAttributes)
+                itemTemplate.InventoryType = dbcitem->InventoryType;
+        }
+        if (itemTemplate.DisplayInfoID != dbcitem->DisplayInfoID)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct display id ({}), must be {} .", entry, itemTemplate.DisplayInfoID, dbcitem->DisplayInfoID);
+            if (enforceDBCAttributes)
+                itemTemplate.DisplayInfoID = dbcitem->DisplayInfoID;
+        }
+        if (itemTemplate.Sheath != dbcitem->SheatheType)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct sheathid ({}), must be {} .", entry, itemTemplate.Sheath, dbcitem->SheatheType);
+            if (enforceDBCAttributes)
+                itemTemplate.Sheath = dbcitem->SheatheType;
+        }
+
+    }
+    else
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not exist in item.dbc! (not correct id?).", entry);
+
+    if (itemTemplate.Class >= MAX_ITEM_CLASS)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Class value ({})", entry, itemTemplate.Class);
+        itemTemplate.Class = ITEM_CLASS_MISCELLANEOUS;
+    }
+
+    if (itemTemplate.SubClass >= MaxItemSubclassValues[itemTemplate.Class])
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Subclass value ({}) for class {}", entry, itemTemplate.SubClass, itemTemplate.Class);
+        itemTemplate.SubClass = 0;// exist for all item classes
+    }
+
+    if (itemTemplate.Quality >= MAX_ITEM_QUALITY)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Quality value ({})", entry, itemTemplate.Quality);
+        itemTemplate.Quality = ITEM_QUALITY_NORMAL;
+    }
+
+    if (itemTemplate.HasFlag(ITEM_FLAG2_FACTION_HORDE))
+    {
+        if (FactionEntry const* faction = sFactionStore.LookupEntry(HORDE))
+            if ((itemTemplate.AllowableRace & faction->ReputationRaceMask[0]) == 0)
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has value ({}) in `AllowableRace` races, not compatible with ITEM_FLAG2_FACTION_HORDE ({}) in Flags field, item cannot be equipped or used by these races.",
+                    entry, itemTemplate.AllowableRace, ITEM_FLAG2_FACTION_HORDE);
+
+        if (itemTemplate.HasFlag(ITEM_FLAG2_FACTION_ALLIANCE))
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has value ({}) in `Flags2` flags (ITEM_FLAG2_FACTION_ALLIANCE) and ITEM_FLAG2_FACTION_HORDE ({}) in Flags field, this is a wrong combination.",
+                entry, ITEM_FLAG2_FACTION_ALLIANCE, ITEM_FLAG2_FACTION_HORDE);
+    }
+    else if (itemTemplate.HasFlag(ITEM_FLAG2_FACTION_ALLIANCE))
+    {
+        if (FactionEntry const* faction = sFactionStore.LookupEntry(ALLIANCE))
+            if ((itemTemplate.AllowableRace & faction->ReputationRaceMask[0]) == 0)
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has value ({}) in `AllowableRace` races, not compatible with ITEM_FLAG2_FACTION_ALLIANCE ({}) in Flags field, item cannot be equipped or used by these races.",
+                    entry, itemTemplate.AllowableRace, ITEM_FLAG2_FACTION_ALLIANCE);
+    }
+
+    if (itemTemplate.BuyCount <= 0)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong BuyCount value ({}), set to default(1).", entry, itemTemplate.BuyCount);
+        itemTemplate.BuyCount = 1;
+    }
+
+    if (itemTemplate.InventoryType >= MAX_INVTYPE)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong InventoryType value ({})", entry, itemTemplate.InventoryType);
+        itemTemplate.InventoryType = INVTYPE_NON_EQUIP;
+    }
+
+    if (itemTemplate.RequiredSkill >= MAX_SKILL_TYPE)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong RequiredSkill value ({})", entry, itemTemplate.RequiredSkill);
+        itemTemplate.RequiredSkill = 0;
+    }
+
+    {
+        // can be used in equip slot, as page read use in inventory, or spell casting at use
+        bool req = itemTemplate.InventoryType != INVTYPE_NON_EQUIP || itemTemplate.PageText;
+        if (!req)
+            for (uint8 j = 0; j < MAX_ITEM_PROTO_SPELLS; ++j)
+            {
+                if (itemTemplate.Effects[j].SpellID > 0)
+                {
+                    req = true;
+                    break;
+                }
+            }
+
+        if (req)
+        {
+            if (!(itemTemplate.AllowableClass & CLASSMASK_ALL_PLAYABLE))
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have any playable classes ({}) in `AllowableClass` and can't be equipped or used.", entry, itemTemplate.AllowableClass);
+
+            if (!(itemTemplate.AllowableRace & RACEMASK_ALL_PLAYABLE))
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have any playable races ({}) in `AllowableRace` and can't be equipped or used.", entry, itemTemplate.AllowableRace);
+        }
+    }
+
+    if (itemTemplate.RequiredSpell && !sSpellMgr->GetSpellInfo(itemTemplate.RequiredSpell))
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has a wrong (non-existing) spell in RequiredSpell ({})", entry, itemTemplate.RequiredSpell);
+        itemTemplate.RequiredSpell = 0;
+    }
+
+    if (itemTemplate.RequiredReputationRank >= MAX_REPUTATION_RANK)
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong reputation rank in RequiredReputationRank ({}), item can't be used.", entry, itemTemplate.RequiredReputationRank);
+
+    if (itemTemplate.RequiredReputationFaction)
+    {
+        if (!sFactionStore.LookupEntry(itemTemplate.RequiredReputationFaction))
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong (not existing) faction in RequiredReputationFaction ({})", entry, itemTemplate.RequiredReputationFaction);
+            itemTemplate.RequiredReputationFaction = 0;
+        }
+
+        if (itemTemplate.RequiredReputationRank == MIN_REPUTATION_RANK)
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has min. reputation rank in RequiredReputationRank (0) but RequiredReputationFaction > 0, faction setting is useless.", entry);
+    }
+
+    if (itemTemplate.MaxCount < -1)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large negative in maxcount ({}), replace by value (-1) no storing limits.", entry, itemTemplate.MaxCount);
+        itemTemplate.MaxCount = -1;
+    }
+
+    if (itemTemplate.Stackable == 0)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong value in stackable ({}), replace by default 1.", entry, itemTemplate.Stackable);
+        itemTemplate.Stackable = 1;
+    }
+    else if (itemTemplate.Stackable < -1)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large negative in stackable ({}), replace by value (-1) no stacking limits.", entry, itemTemplate.Stackable);
+        itemTemplate.Stackable = -1;
+    }
+
+    if (itemTemplate.ContainerSlots > MAX_BAG_SIZE)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large value in ContainerSlots ({}), replace by hardcoded limit ({}).", entry, itemTemplate.ContainerSlots, MAX_BAG_SIZE);
+        itemTemplate.ContainerSlots = MAX_BAG_SIZE;
+    }
+
+    for (uint8 j = 0; j < itemTemplate.StatsCount; ++j)
+    {
+        // for ItemStatValue != 0
+        if (itemTemplate.ItemStat[j].ItemStatValue && itemTemplate.ItemStat[j].ItemStatType >= MAX_ITEM_MOD)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong (non-existing?) stat_type{} ({})", entry, j+1, itemTemplate.ItemStat[j].ItemStatType);
+            itemTemplate.ItemStat[j].ItemStatType = 0;
+        }
+
+        switch (itemTemplate.ItemStat[j].ItemStatType)
+        {
+            case ITEM_MOD_SPELL_HEALING_DONE:
+            case ITEM_MOD_SPELL_DAMAGE_DONE:
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has deprecated stat_type{} ({})", entry, j+1, itemTemplate.ItemStat[j].ItemStatType);
+                break;
+            default:
+                break;
+        }
+    }
+
+    for (uint8 j = 0; j < MAX_ITEM_PROTO_DAMAGES; ++j)
+    {
+        if (itemTemplate.Damage[j].DamageType >= MAX_SPELL_SCHOOL)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong dmg_type{} ({})", entry, j+1, itemTemplate.Damage[j].DamageType);
+            itemTemplate.Damage[j].DamageType = 0;
+        }
+    }
+
+    for (uint8 j = 0; j < MAX_ITEM_PROTO_SPELLS; ++j)
+    {
+        if (itemTemplate.Effects[j].TriggerType >= MAX_ITEM_SPELLTRIGGER)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong item spell trigger value in spelltrigger_{} ({})", entry, j+1, itemTemplate.Effects[j].TriggerType);
+            itemTemplate.Effects[j].SpellID = 0;
+            itemTemplate.Effects[j].TriggerType = ITEM_SPELLTRIGGER_ON_USE;
+        }
+
+        if (itemTemplate.Effects[j].SpellID > 0)
+        {
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itemTemplate.Effects[j].SpellID);
+            if (!spellInfo && !DisableMgr::IsDisabledFor(DISABLE_TYPE_SPELL, itemTemplate.Effects[j].SpellID, nullptr))
+            {
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong (not existing) spell in spellid_{} ({})", entry, j+1, itemTemplate.Effects[j].SpellID);
+                itemTemplate.Effects[j].SpellID = 0;
+            }
+        }
+    }
+
+    if (itemTemplate.Bonding >= MAX_BIND_TYPE)
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Bonding value ({})", entry, itemTemplate.Bonding);
+
+    if (itemTemplate.PageText && !GetPageText(itemTemplate.PageText))
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has non existing first page (Id:{})", entry, itemTemplate.PageText);
+
+    if (itemTemplate.LockID && !sLockStore.LookupEntry(itemTemplate.LockID))
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong LockID ({})", entry, itemTemplate.LockID);
+
+    if (itemTemplate.Sheath >= MAX_SHEATHETYPE)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Sheath ({})", entry, itemTemplate.Sheath);
+        itemTemplate.Sheath = SHEATHETYPE_NONE;
+    }
+
+    if (itemTemplate.RandomProperty)
+    {
+        // To be implemented later
+        if (itemTemplate.RandomProperty == -1)
+            itemTemplate.RandomProperty = 0;
+
+        else if (!sItemRandomPropertiesStore.LookupEntry(GetItemEnchantMod(itemTemplate.RandomProperty)))
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has unknown (wrong or not listed in `item_enchantment_template`) RandomProperty ({})", entry, itemTemplate.RandomProperty);
+            itemTemplate.RandomProperty = 0;
+        }
+    }
+
+    if (itemTemplate.RandomSuffix && !sItemRandomSuffixStore.LookupEntry(GetItemEnchantMod(itemTemplate.RandomSuffix)))
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong RandomSuffix ({})", entry, itemTemplate.RandomSuffix);
+        itemTemplate.RandomSuffix = 0;
+    }
+
+    if (itemTemplate.ItemSet && !sItemSetStore.LookupEntry(itemTemplate.ItemSet))
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) have wrong ItemSet ({})", entry, itemTemplate.ItemSet);
+        itemTemplate.ItemSet = 0;
+    }
+
+    if (itemTemplate.Area && !sAreaTableStore.LookupEntry(itemTemplate.Area))
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Area ({})", entry, itemTemplate.Area);
+
+    if (itemTemplate.Map && !sMapStore.LookupEntry(itemTemplate.Map))
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Map ({})", entry, itemTemplate.Map);
+
+    if (itemTemplate.BagFamily)
+    {
+        // check bits
+        for (uint32 j = 0; j < sizeof(itemTemplate.BagFamily)*8; ++j)
+        {
+            uint32 mask = 1 << j;
+            if ((itemTemplate.BagFamily & mask) == 0)
+                continue;
+
+            ItemBagFamilyEntry const* bf = sItemBagFamilyStore.LookupEntry(j+1);
+            if (!bf)
+            {
+                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has bag family bit set not listed in ItemBagFamily.dbc, remove bit", entry);
+                itemTemplate.BagFamily &= ~mask;
+                continue;
+            }
+
+            if (BAG_FAMILY_MASK_CURRENCY_TOKENS & mask)
+            {
+                CurrencyTypesEntry const* ctEntry = sCurrencyTypesStore.LookupEntry(itemTemplate.ItemId);
+                if (!ctEntry)
+                {
+                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has currency bag family bit set in BagFamily but not listed in CurrencyTypes.dbc, remove bit", entry);
+                    itemTemplate.BagFamily &= ~mask;
+                }
+            }
+        }
+    }
+
+    if (itemTemplate.TotemCategory && !sTotemCategoryStore.LookupEntry(itemTemplate.TotemCategory))
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong TotemCategory ({})", entry, itemTemplate.TotemCategory);
+
+    for (uint8 j = 0; j < MAX_ITEM_PROTO_SOCKETS; ++j)
+    {
+        if (itemTemplate.Socket[j].Color && (itemTemplate.Socket[j].Color & SOCKET_COLOR_ALL) != itemTemplate.Socket[j].Color)
+        {
+            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong socketColor_{} ({})", entry, j+1, itemTemplate.Socket[j].Color);
+            itemTemplate.Socket[j].Color = 0;
+        }
+    }
+
+    if (itemTemplate.GemProperties && !sGemPropertiesStore.LookupEntry(itemTemplate.GemProperties))
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong GemProperties ({})", entry, itemTemplate.GemProperties);
+
+    if (itemTemplate.FoodType >= MAX_PET_DIET)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong FoodType value ({})", entry, itemTemplate.FoodType);
+        itemTemplate.FoodType = 0;
+    }
+
+    if (itemTemplate.ItemLimitCategory && !sItemLimitCategoryStore.LookupEntry(itemTemplate.ItemLimitCategory))
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong LimitCategory value ({})", entry, itemTemplate.ItemLimitCategory);
+        itemTemplate.ItemLimitCategory = 0;
+    }
+
+    if (itemTemplate.HolidayId && !sHolidaysStore.LookupEntry(itemTemplate.HolidayId))
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong HolidayId value ({})", entry, itemTemplate.HolidayId);
+        itemTemplate.HolidayId = 0;
+    }
+
+    if (itemTemplate.FlagsCu & ITEM_FLAGS_CU_DURATION_REAL_TIME && !itemTemplate.Duration)
+    {
+        TC_LOG_ERROR("sql.sql", "Item (Entry {}) has flag ITEM_FLAGS_CU_DURATION_REAL_TIME but it does not have duration limit", entry);
+        itemTemplate.FlagsCu &= ~ITEM_FLAGS_CU_DURATION_REAL_TIME;
+    }
+
+    // Load cached data
+    itemTemplate._LoadTotalAP();
+}
+
+ItemTemplateSource ObjectMgr::GetItemTemplateSource(Field* fields)
+{
+    constexpr uint32 FIELD_COUNT = 138;
+
+    ItemTemplateSource source;
+    for (uint32 i = 0; i < FIELD_COUNT; ++i)
+        Trinity::hash_combine(source.Row, fields[i].GetStringView());
+
+    for (uint32 column : { 1, 3, 5, 12, 108, 109 })
+        Trinity::hash_combine(source.DbcColumns, fields[column].GetStringView());
+
+    std::size_t& records = source.Records;
+    uint32 const entry = fields[0].GetUInt32();
+    ItemEntry const* dbcItem = sWorld->getBoolConfig(CONFIG_DBC_ENFORCE_ITEM_ATTRIBUTES) ? sItemStore.LookupEntry(entry) : nullptr;
+    if (dbcItem)
+        for (int64 value : { int64(dbcItem->ClassID), int64(dbcItem->SoundOverrideSubclassID), int64(dbcItem->Material), int64(dbcItem->DisplayInfoID),
+            int64(dbcItem->InventoryType), int64(dbcItem->SheatheType) })
+            Trinity::hash_combine(records, value);
+
+    Trinity::hash_combine(records, sFactionStore.LookupEntry(fields[22].GetUInt16()) != nullptr);
+    Trinity::hash_combine(records, sItemSetStore.LookupEntry(fields[113].GetUInt32()) != nullptr);
+    Trinity::hash_combine(records, sItemLimitCategoryStore.LookupEntry(uint32(fields[130].GetInt16())) != nullptr);
+    Trinity::hash_combine(records, sHolidaysStore.LookupEntry(fields[131].GetUInt32()) != nullptr);
+    Trinity::hash_combine(records, sCurrencyTypesStore.LookupEntry(entry) != nullptr);
+    Trinity::hash_combine(records, sSpellMgr->GetSpellInfo(fields[19].GetUInt32()) != nullptr);
+
+    for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+    {
+        int32 const spellId = fields[66 + i * 7].GetInt32();
+        SpellInfo const* spellInfo = spellId > 0 ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        Trinity::hash_combine(records, spellInfo != nullptr);
+        // attack power of equip spells is part of the template, see _LoadTotalAP
+        if (!spellInfo || fields[67 + i * 7].GetUInt8() != ITEM_SPELLTRIGGER_ON_EQUIP)
+            continue;
+
+        for (SpellEffectInfo const& effect : spellInfo->GetEffects())
+        {
+            if (!effect.IsAura(SPELL_AURA_MOD_ATTACK_POWER))
+                continue;
+
+            Trinity::hash_combine(records, effect.BasePoints);
+            Trinity::hash_combine(records, effect.DieSides);
+        }
+    }
+
+    return source;
+}
+
+ItemTemplateSource const* ObjectMgr::GetItemTemplateSource(uint32 entry) const
+{
+    return Trinity::Containers::MapGetValuePtr(_itemTemplateSources, entry);
+}
+
+void ObjectMgr::OverwriteItemTemplate(ItemTemplate&& itemTemplate, ItemTemplateSource const& source)
+{
+    uint32 const entry = itemTemplate.ItemId;
+    ItemTemplate& stored = _itemTemplateStore[entry];
+    stored = std::move(itemTemplate);
+    // sending an empty query packet asserts
+    stored.InitializeQueryData();
+    _itemTemplateSources[entry] = source;
+}
+
+void ObjectMgr::LoadItemTemplates()
+{
+    uint32 oldMSTime = getMSTime();
+
+    QueryResult result = QueryItemTemplates();
     if (!result)
     {
         TC_LOG_INFO("server.loading", ">> Loaded 0 item templates. DB table `item_template` is empty.");
@@ -2965,462 +3507,14 @@ void ObjectMgr::LoadItemTemplates()
     }
 
     _itemTemplateStore.reserve(result->GetRowCount());
-    bool enforceDBCAttributes = sWorld->getBoolConfig(CONFIG_DBC_ENFORCE_ITEM_ATTRIBUTES);
 
     do
     {
         Field* fields = result->Fetch();
 
         uint32 entry = fields[0].GetUInt32();
-        ItemTemplate& itemTemplate = _itemTemplateStore[entry];
-
-        itemTemplate.ItemId                    = entry;
-        itemTemplate.Class                     = uint32(fields[1].GetUInt8());
-        itemTemplate.SubClass                  = uint32(fields[2].GetUInt8());
-        itemTemplate.SoundOverrideSubclass     = int32(fields[3].GetInt8());
-        itemTemplate.Name1                     = fields[4].GetString();
-        itemTemplate.DisplayInfoID             = fields[5].GetUInt32();
-        itemTemplate.Quality                   = uint32(fields[6].GetUInt8());
-        itemTemplate.Flags[0]                  = fields[7].GetUInt32();
-        itemTemplate.Flags[1]                  = fields[8].GetUInt32();
-        itemTemplate.BuyCount                  = uint32(fields[9].GetUInt8());
-        itemTemplate.BuyPrice                  = int32(fields[10].GetInt64());
-        itemTemplate.SellPrice                 = fields[11].GetUInt32();
-        itemTemplate.InventoryType             = uint32(fields[12].GetUInt8());
-        itemTemplate.AllowableClass            = fields[13].GetInt32();
-        itemTemplate.AllowableRace             = fields[14].GetInt32();
-        itemTemplate.ItemLevel                 = uint32(fields[15].GetUInt16());
-        itemTemplate.RequiredLevel             = uint32(fields[16].GetUInt8());
-        itemTemplate.RequiredSkill             = uint32(fields[17].GetUInt16());
-        itemTemplate.RequiredSkillRank         = uint32(fields[18].GetUInt16());
-        itemTemplate.RequiredSpell             = fields[19].GetUInt32();
-        itemTemplate.RequiredHonorRank         = fields[20].GetUInt32();
-        itemTemplate.RequiredCityRank          = fields[21].GetUInt32();
-        itemTemplate.RequiredReputationFaction = uint32(fields[22].GetUInt16());
-        itemTemplate.RequiredReputationRank    = uint32(fields[23].GetUInt16());
-        itemTemplate.MaxCount                  = fields[24].GetInt32();
-        itemTemplate.Stackable                 = fields[25].GetInt32();
-        itemTemplate.ContainerSlots            = uint32(fields[26].GetUInt8());
-        itemTemplate.StatsCount                = uint32(fields[27].GetUInt8());
-
-        if (itemTemplate.StatsCount > MAX_ITEM_PROTO_STATS)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large value in statscount ({}), replace by hardcoded limit ({}).", entry, itemTemplate.StatsCount, MAX_ITEM_PROTO_STATS);
-            itemTemplate.StatsCount = MAX_ITEM_PROTO_STATS;
-        }
-
-        for (uint8 i = 0; i < itemTemplate.StatsCount; ++i)
-        {
-            itemTemplate.ItemStat[i].ItemStatType  = uint32(fields[28 + i*2].GetUInt8());
-            itemTemplate.ItemStat[i].ItemStatValue = int32(fields[29 + i*2].GetInt16());
-        }
-
-        itemTemplate.ScalingStatDistribution = uint32(fields[48].GetUInt16());
-        itemTemplate.ScalingStatValue        = fields[49].GetInt32();
-
-        for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
-        {
-            itemTemplate.Damage[i].DamageMin  = fields[50 + i*3].GetFloat();
-            itemTemplate.Damage[i].DamageMax  = fields[51 + i*3].GetFloat();
-            itemTemplate.Damage[i].DamageType = uint32(fields[52 + i*3].GetUInt8());
-        }
-
-        itemTemplate.Armor          = uint32(fields[56].GetUInt16());
-        itemTemplate.HolyRes        = uint32(fields[57].GetUInt8());
-        itemTemplate.FireRes        = uint32(fields[58].GetUInt8());
-        itemTemplate.NatureRes      = uint32(fields[59].GetUInt8());
-        itemTemplate.FrostRes       = uint32(fields[60].GetUInt8());
-        itemTemplate.ShadowRes      = uint32(fields[61].GetUInt8());
-        itemTemplate.ArcaneRes      = uint32(fields[62].GetUInt8());
-        itemTemplate.Delay          = uint32(fields[63].GetUInt16());
-        itemTemplate.AmmoType       = uint32(fields[64].GetUInt8());
-        itemTemplate.RangedModRange = fields[65].GetFloat();
-
-        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-        {
-            itemTemplate.Effects[i].SpellID              = fields[66 + i * 7].GetInt32();
-            itemTemplate.Effects[i].TriggerType          = uint32(fields[67 + i * 7].GetUInt8());
-            itemTemplate.Effects[i].Charges              = int32(fields[68 + i * 7].GetInt16());
-            itemTemplate.Effects[i].SpellPPMRate         = fields[69 + i * 7].GetFloat();
-            itemTemplate.Effects[i].CoolDownMSec         = fields[70 + i * 7].GetInt32();
-            itemTemplate.Effects[i].SpellCategoryID      = uint32(fields[71 + i * 7].GetUInt16());
-            itemTemplate.Effects[i].CategoryCoolDownMSec = fields[72 + i * 7].GetInt32();
-        }
-
-        itemTemplate.Bonding        = uint32(fields[101].GetUInt8());
-        itemTemplate.Description    = fields[102].GetString();
-        itemTemplate.PageText       = fields[103].GetUInt32();
-        itemTemplate.LanguageID     = uint32(fields[104].GetUInt8());
-        itemTemplate.PageMaterial   = uint32(fields[105].GetUInt8());
-        itemTemplate.StartQuest     = fields[106].GetUInt32();
-        itemTemplate.LockID         = fields[107].GetUInt32();
-        itemTemplate.Material       = int32(fields[108].GetInt8());
-        itemTemplate.Sheath         = uint32(fields[109].GetUInt8());
-        itemTemplate.RandomProperty = fields[110].GetUInt32();
-        itemTemplate.RandomSuffix   = fields[111].GetInt32();
-        itemTemplate.Block          = fields[112].GetUInt32();
-        itemTemplate.ItemSet        = fields[113].GetUInt32();
-        itemTemplate.MaxDurability  = uint32(fields[114].GetUInt16());
-        itemTemplate.Area           = fields[115].GetUInt32();
-        itemTemplate.Map            = uint32(fields[116].GetUInt16());
-        itemTemplate.BagFamily      = fields[117].GetUInt32();
-        itemTemplate.TotemCategory  = fields[118].GetUInt32();
-
-        for (uint8 i = 0; i < MAX_ITEM_PROTO_SOCKETS; ++i)
-        {
-            itemTemplate.Socket[i].Color   = uint32(fields[119 + i*2].GetUInt8());
-            itemTemplate.Socket[i].Content = fields[120 + i*2].GetUInt32();
-        }
-
-        itemTemplate.socketBonus             = fields[125].GetUInt32();
-        itemTemplate.GemProperties           = fields[126].GetUInt32();
-        itemTemplate.RequiredDisenchantSkill = uint32(fields[127].GetInt16());
-        itemTemplate.ArmorDamageModifier     = fields[128].GetFloat();
-        itemTemplate.Duration                = fields[129].GetUInt32();
-        itemTemplate.ItemLimitCategory       = uint32(fields[130].GetInt16());
-        itemTemplate.HolidayId               = fields[131].GetUInt32();
-        itemTemplate.ScriptId                = sObjectMgr->GetScriptId(fields[132].GetString());
-        itemTemplate.DisenchantID            = fields[133].GetUInt32();
-        itemTemplate.FoodType                = uint32(fields[134].GetUInt8());
-        itemTemplate.MinMoneyLoot            = fields[135].GetUInt32();
-        itemTemplate.MaxMoneyLoot            = fields[136].GetUInt32();
-        itemTemplate.FlagsCu                 = fields[137].GetUInt32();
-
-        // Checks
-
-        ItemEntry const* dbcitem = sItemStore.LookupEntry(entry);
-
-        if (dbcitem)
-        {
-            if (itemTemplate.Class != dbcitem->ClassID)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct class {}, must be {} .", entry, itemTemplate.Class, dbcitem->ClassID);
-                if (enforceDBCAttributes)
-                    itemTemplate.Class = dbcitem->ClassID;
-            }
-
-            if (itemTemplate.SoundOverrideSubclass != dbcitem->SoundOverrideSubclassID)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct SoundOverrideSubclass ({}), must be {} .", entry, itemTemplate.SoundOverrideSubclass, dbcitem->SoundOverrideSubclassID);
-                if (enforceDBCAttributes)
-                    itemTemplate.SoundOverrideSubclass = dbcitem->SoundOverrideSubclassID;
-            }
-            if (itemTemplate.Material != dbcitem->Material)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct material ({}), must be {} .", entry, itemTemplate.Material, dbcitem->Material);
-                if (enforceDBCAttributes)
-                    itemTemplate.Material = dbcitem->Material;
-            }
-            if (itemTemplate.InventoryType != dbcitem->InventoryType)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct inventory type ({}), must be {} .", entry, itemTemplate.InventoryType, dbcitem->InventoryType);
-                if (enforceDBCAttributes)
-                    itemTemplate.InventoryType = dbcitem->InventoryType;
-            }
-            if (itemTemplate.DisplayInfoID != dbcitem->DisplayInfoID)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct display id ({}), must be {} .", entry, itemTemplate.DisplayInfoID, dbcitem->DisplayInfoID);
-                if (enforceDBCAttributes)
-                    itemTemplate.DisplayInfoID = dbcitem->DisplayInfoID;
-            }
-            if (itemTemplate.Sheath != dbcitem->SheatheType)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have a correct sheathid ({}), must be {} .", entry, itemTemplate.Sheath, dbcitem->SheatheType);
-                if (enforceDBCAttributes)
-                    itemTemplate.Sheath = dbcitem->SheatheType;
-            }
-
-        }
-        else
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not exist in item.dbc! (not correct id?).", entry);
-
-        if (itemTemplate.Class >= MAX_ITEM_CLASS)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Class value ({})", entry, itemTemplate.Class);
-            itemTemplate.Class = ITEM_CLASS_MISCELLANEOUS;
-        }
-
-        if (itemTemplate.SubClass >= MaxItemSubclassValues[itemTemplate.Class])
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Subclass value ({}) for class {}", entry, itemTemplate.SubClass, itemTemplate.Class);
-            itemTemplate.SubClass = 0;// exist for all item classes
-        }
-
-        if (itemTemplate.Quality >= MAX_ITEM_QUALITY)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Quality value ({})", entry, itemTemplate.Quality);
-            itemTemplate.Quality = ITEM_QUALITY_NORMAL;
-        }
-
-        if (itemTemplate.HasFlag(ITEM_FLAG2_FACTION_HORDE))
-        {
-            if (FactionEntry const* faction = sFactionStore.LookupEntry(HORDE))
-                if ((itemTemplate.AllowableRace & faction->ReputationRaceMask[0]) == 0)
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has value ({}) in `AllowableRace` races, not compatible with ITEM_FLAG2_FACTION_HORDE ({}) in Flags field, item cannot be equipped or used by these races.",
-                        entry, itemTemplate.AllowableRace, ITEM_FLAG2_FACTION_HORDE);
-
-            if (itemTemplate.HasFlag(ITEM_FLAG2_FACTION_ALLIANCE))
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has value ({}) in `Flags2` flags (ITEM_FLAG2_FACTION_ALLIANCE) and ITEM_FLAG2_FACTION_HORDE ({}) in Flags field, this is a wrong combination.",
-                    entry, ITEM_FLAG2_FACTION_ALLIANCE, ITEM_FLAG2_FACTION_HORDE);
-        }
-        else if (itemTemplate.HasFlag(ITEM_FLAG2_FACTION_ALLIANCE))
-        {
-            if (FactionEntry const* faction = sFactionStore.LookupEntry(ALLIANCE))
-                if ((itemTemplate.AllowableRace & faction->ReputationRaceMask[0]) == 0)
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has value ({}) in `AllowableRace` races, not compatible with ITEM_FLAG2_FACTION_ALLIANCE ({}) in Flags field, item cannot be equipped or used by these races.",
-                        entry, itemTemplate.AllowableRace, ITEM_FLAG2_FACTION_ALLIANCE);
-        }
-
-        if (itemTemplate.BuyCount <= 0)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong BuyCount value ({}), set to default(1).", entry, itemTemplate.BuyCount);
-            itemTemplate.BuyCount = 1;
-        }
-
-        if (itemTemplate.InventoryType >= MAX_INVTYPE)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong InventoryType value ({})", entry, itemTemplate.InventoryType);
-            itemTemplate.InventoryType = INVTYPE_NON_EQUIP;
-        }
-
-        if (itemTemplate.RequiredSkill >= MAX_SKILL_TYPE)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong RequiredSkill value ({})", entry, itemTemplate.RequiredSkill);
-            itemTemplate.RequiredSkill = 0;
-        }
-
-        {
-            // can be used in equip slot, as page read use in inventory, or spell casting at use
-            bool req = itemTemplate.InventoryType != INVTYPE_NON_EQUIP || itemTemplate.PageText;
-            if (!req)
-                for (uint8 j = 0; j < MAX_ITEM_PROTO_SPELLS; ++j)
-                {
-                    if (itemTemplate.Effects[j].SpellID > 0)
-                    {
-                        req = true;
-                        break;
-                    }
-                }
-
-            if (req)
-            {
-                if (!(itemTemplate.AllowableClass & CLASSMASK_ALL_PLAYABLE))
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have any playable classes ({}) in `AllowableClass` and can't be equipped or used.", entry, itemTemplate.AllowableClass);
-
-                if (!(itemTemplate.AllowableRace & RACEMASK_ALL_PLAYABLE))
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) does not have any playable races ({}) in `AllowableRace` and can't be equipped or used.", entry, itemTemplate.AllowableRace);
-            }
-        }
-
-        if (itemTemplate.RequiredSpell && !sSpellMgr->GetSpellInfo(itemTemplate.RequiredSpell))
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has a wrong (non-existing) spell in RequiredSpell ({})", entry, itemTemplate.RequiredSpell);
-            itemTemplate.RequiredSpell = 0;
-        }
-
-        if (itemTemplate.RequiredReputationRank >= MAX_REPUTATION_RANK)
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong reputation rank in RequiredReputationRank ({}), item can't be used.", entry, itemTemplate.RequiredReputationRank);
-
-        if (itemTemplate.RequiredReputationFaction)
-        {
-            if (!sFactionStore.LookupEntry(itemTemplate.RequiredReputationFaction))
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong (not existing) faction in RequiredReputationFaction ({})", entry, itemTemplate.RequiredReputationFaction);
-                itemTemplate.RequiredReputationFaction = 0;
-            }
-
-            if (itemTemplate.RequiredReputationRank == MIN_REPUTATION_RANK)
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has min. reputation rank in RequiredReputationRank (0) but RequiredReputationFaction > 0, faction setting is useless.", entry);
-        }
-
-        if (itemTemplate.MaxCount < -1)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large negative in maxcount ({}), replace by value (-1) no storing limits.", entry, itemTemplate.MaxCount);
-            itemTemplate.MaxCount = -1;
-        }
-
-        if (itemTemplate.Stackable == 0)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong value in stackable ({}), replace by default 1.", entry, itemTemplate.Stackable);
-            itemTemplate.Stackable = 1;
-        }
-        else if (itemTemplate.Stackable < -1)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large negative in stackable ({}), replace by value (-1) no stacking limits.", entry, itemTemplate.Stackable);
-            itemTemplate.Stackable = -1;
-        }
-
-        if (itemTemplate.ContainerSlots > MAX_BAG_SIZE)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has too large value in ContainerSlots ({}), replace by hardcoded limit ({}).", entry, itemTemplate.ContainerSlots, MAX_BAG_SIZE);
-            itemTemplate.ContainerSlots = MAX_BAG_SIZE;
-        }
-
-        for (uint8 j = 0; j < itemTemplate.StatsCount; ++j)
-        {
-            // for ItemStatValue != 0
-            if (itemTemplate.ItemStat[j].ItemStatValue && itemTemplate.ItemStat[j].ItemStatType >= MAX_ITEM_MOD)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong (non-existing?) stat_type{} ({})", entry, j+1, itemTemplate.ItemStat[j].ItemStatType);
-                itemTemplate.ItemStat[j].ItemStatType = 0;
-            }
-
-            switch (itemTemplate.ItemStat[j].ItemStatType)
-            {
-                case ITEM_MOD_SPELL_HEALING_DONE:
-                case ITEM_MOD_SPELL_DAMAGE_DONE:
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has deprecated stat_type{} ({})", entry, j+1, itemTemplate.ItemStat[j].ItemStatType);
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        for (uint8 j = 0; j < MAX_ITEM_PROTO_DAMAGES; ++j)
-        {
-            if (itemTemplate.Damage[j].DamageType >= MAX_SPELL_SCHOOL)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong dmg_type{} ({})", entry, j+1, itemTemplate.Damage[j].DamageType);
-                itemTemplate.Damage[j].DamageType = 0;
-            }
-        }
-
-        for (uint8 j = 0; j < MAX_ITEM_PROTO_SPELLS; ++j)
-        {
-            if (itemTemplate.Effects[j].TriggerType >= MAX_ITEM_SPELLTRIGGER)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong item spell trigger value in spelltrigger_{} ({})", entry, j+1, itemTemplate.Effects[j].TriggerType);
-                itemTemplate.Effects[j].SpellID = 0;
-                itemTemplate.Effects[j].TriggerType = ITEM_SPELLTRIGGER_ON_USE;
-            }
-
-            if (itemTemplate.Effects[j].SpellID > 0)
-            {
-                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itemTemplate.Effects[j].SpellID);
-                if (!spellInfo && !DisableMgr::IsDisabledFor(DISABLE_TYPE_SPELL, itemTemplate.Effects[j].SpellID, nullptr))
-                {
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong (not existing) spell in spellid_{} ({})", entry, j+1, itemTemplate.Effects[j].SpellID);
-                    itemTemplate.Effects[j].SpellID = 0;
-                }
-            }
-        }
-
-        if (itemTemplate.Bonding >= MAX_BIND_TYPE)
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Bonding value ({})", entry, itemTemplate.Bonding);
-
-        if (itemTemplate.PageText && !GetPageText(itemTemplate.PageText))
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has non existing first page (Id:{})", entry, itemTemplate.PageText);
-
-        if (itemTemplate.LockID && !sLockStore.LookupEntry(itemTemplate.LockID))
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong LockID ({})", entry, itemTemplate.LockID);
-
-        if (itemTemplate.Sheath >= MAX_SHEATHETYPE)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Sheath ({})", entry, itemTemplate.Sheath);
-            itemTemplate.Sheath = SHEATHETYPE_NONE;
-        }
-
-        if (itemTemplate.RandomProperty)
-        {
-            // To be implemented later
-            if (itemTemplate.RandomProperty == -1)
-                itemTemplate.RandomProperty = 0;
-
-            else if (!sItemRandomPropertiesStore.LookupEntry(GetItemEnchantMod(itemTemplate.RandomProperty)))
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has unknown (wrong or not listed in `item_enchantment_template`) RandomProperty ({})", entry, itemTemplate.RandomProperty);
-                itemTemplate.RandomProperty = 0;
-            }
-        }
-
-        if (itemTemplate.RandomSuffix && !sItemRandomSuffixStore.LookupEntry(GetItemEnchantMod(itemTemplate.RandomSuffix)))
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong RandomSuffix ({})", entry, itemTemplate.RandomSuffix);
-            itemTemplate.RandomSuffix = 0;
-        }
-
-        if (itemTemplate.ItemSet && !sItemSetStore.LookupEntry(itemTemplate.ItemSet))
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) have wrong ItemSet ({})", entry, itemTemplate.ItemSet);
-            itemTemplate.ItemSet = 0;
-        }
-
-        if (itemTemplate.Area && !sAreaTableStore.LookupEntry(itemTemplate.Area))
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Area ({})", entry, itemTemplate.Area);
-
-        if (itemTemplate.Map && !sMapStore.LookupEntry(itemTemplate.Map))
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong Map ({})", entry, itemTemplate.Map);
-
-        if (itemTemplate.BagFamily)
-        {
-            // check bits
-            for (uint32 j = 0; j < sizeof(itemTemplate.BagFamily)*8; ++j)
-            {
-                uint32 mask = 1 << j;
-                if ((itemTemplate.BagFamily & mask) == 0)
-                    continue;
-
-                ItemBagFamilyEntry const* bf = sItemBagFamilyStore.LookupEntry(j+1);
-                if (!bf)
-                {
-                    TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has bag family bit set not listed in ItemBagFamily.dbc, remove bit", entry);
-                    itemTemplate.BagFamily &= ~mask;
-                    continue;
-                }
-
-                if (BAG_FAMILY_MASK_CURRENCY_TOKENS & mask)
-                {
-                    CurrencyTypesEntry const* ctEntry = sCurrencyTypesStore.LookupEntry(itemTemplate.ItemId);
-                    if (!ctEntry)
-                    {
-                        TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has currency bag family bit set in BagFamily but not listed in CurrencyTypes.dbc, remove bit", entry);
-                        itemTemplate.BagFamily &= ~mask;
-                    }
-                }
-            }
-        }
-
-        if (itemTemplate.TotemCategory && !sTotemCategoryStore.LookupEntry(itemTemplate.TotemCategory))
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong TotemCategory ({})", entry, itemTemplate.TotemCategory);
-
-        for (uint8 j = 0; j < MAX_ITEM_PROTO_SOCKETS; ++j)
-        {
-            if (itemTemplate.Socket[j].Color && (itemTemplate.Socket[j].Color & SOCKET_COLOR_ALL) != itemTemplate.Socket[j].Color)
-            {
-                TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong socketColor_{} ({})", entry, j+1, itemTemplate.Socket[j].Color);
-                itemTemplate.Socket[j].Color = 0;
-            }
-        }
-
-        if (itemTemplate.GemProperties && !sGemPropertiesStore.LookupEntry(itemTemplate.GemProperties))
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong GemProperties ({})", entry, itemTemplate.GemProperties);
-
-        if (itemTemplate.FoodType >= MAX_PET_DIET)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong FoodType value ({})", entry, itemTemplate.FoodType);
-            itemTemplate.FoodType = 0;
-        }
-
-        if (itemTemplate.ItemLimitCategory && !sItemLimitCategoryStore.LookupEntry(itemTemplate.ItemLimitCategory))
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong LimitCategory value ({})", entry, itemTemplate.ItemLimitCategory);
-            itemTemplate.ItemLimitCategory = 0;
-        }
-
-        if (itemTemplate.HolidayId && !sHolidaysStore.LookupEntry(itemTemplate.HolidayId))
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry: {}) has wrong HolidayId value ({})", entry, itemTemplate.HolidayId);
-            itemTemplate.HolidayId = 0;
-        }
-
-        if (itemTemplate.FlagsCu & ITEM_FLAGS_CU_DURATION_REAL_TIME && !itemTemplate.Duration)
-        {
-            TC_LOG_ERROR("sql.sql", "Item (Entry {}) has flag ITEM_FLAGS_CU_DURATION_REAL_TIME but it does not have duration limit", entry);
-            itemTemplate.FlagsCu &= ~ITEM_FLAGS_CU_DURATION_REAL_TIME;
-        }
-
-        // Load cached data
-        itemTemplate._LoadTotalAP();
+        ReadItemTemplate(fields, _itemTemplateStore[entry]);
+        _itemTemplateSources[entry] = GetItemTemplateSource(fields);
     } while (result->NextRow());
 
     // Check if item templates for DBC referenced character start outfit are present
@@ -3702,7 +3796,9 @@ void ObjectMgr::LoadVehicleSeatAddon()
 {
     uint32 oldMSTime = getMSTime();
 
-    _vehicleSeatAddonStore.clear();                           // needed for reload case
+    // live VehicleSeats hold pointers into the store: reset entries in place, never erase them
+    for (auto& [seatId, seatAddon] : _vehicleSeatAddonStore)
+        seatAddon = VehicleSeatAddon();
 
     uint32 count = 0;
 
@@ -3892,6 +3988,21 @@ void ObjectMgr::PlayerCreateInfoAddItemHelper(uint32 race_, uint32 class_, uint3
 
 void ObjectMgr::LoadPlayerInfo()
 {
+    // Players may use an entry whose row is gone, so a reload keeps it. Everything below adds to these lists.
+    for (auto& classes : _playerInfo)
+    {
+        for (std::unique_ptr<PlayerInfo>& info : classes)
+        {
+            if (!info)
+                continue;
+
+            info->item.clear();
+            info->customSpells.clear();
+            info->castSpells.clear();
+            info->action.clear();
+            info->skills.clear();
+        }
+    }
     // Load playercreate
     {
         uint32 oldMSTime = getMSTime();
@@ -6089,6 +6200,8 @@ void ObjectMgr::LoadInstanceEncounters()
         return;
     }
 
+    _dungeonEncounterStore.clear();                           // needed for reload case
+
     uint32 count = 0;
     std::map<uint32, DungeonEncounterEntry const*> dungeonLastBosses;
     do
@@ -7771,6 +7884,7 @@ void ObjectMgr::LoadGameObjectTemplateAddons()
         gameObjectAddon.Mingold = fields[3].GetUInt32();
         gameObjectAddon.Maxgold = fields[4].GetUInt32();
 
+        gameObjectAddon.artKits.fill(0);
         for (uint32 i = 0; i < gameObjectAddon.artKits.size(); ++i)
         {
             uint32 artKitID = fields[5 + i].GetUInt32();
@@ -9172,6 +9286,7 @@ void ObjectMgr::LoadTrainers()
 
     // For reload case
     _trainers.clear();
+    _classTrainers.clear();
 
     std::unordered_map<int32, std::vector<Trainer::Spell>> spellsByTrainer;
     if (QueryResult trainerSpellsResult = WorldDatabase.Query("SELECT TrainerId, SpellId, MoneyCost, ReqSkillLine, ReqSkillRank, ReqAbility1, ReqAbility2, ReqAbility3, ReqLevel FROM trainer_spell"))
@@ -10251,6 +10366,8 @@ void ObjectMgr::LoadGameObjectQuestItems()
         return;
     }
 
+    _gameObjectQuestItemStore.clear();                        // needed for reload case
+
     uint32 count = 0;
     do
     {
@@ -10295,6 +10412,8 @@ void ObjectMgr::LoadCreatureQuestItems()
         TC_LOG_INFO("server.loading", ">> Loaded 0 creature quest items. DB table `creature_questitem` is empty.");
         return;
     }
+
+    _creatureQuestItemStore.clear();                          // needed for reload case
 
     uint32 count = 0;
     do

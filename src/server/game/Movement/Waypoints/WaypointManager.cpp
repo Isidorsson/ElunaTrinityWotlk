@@ -20,10 +20,49 @@
 #include "GridDefines.h"
 #include "MapManager.h"
 #include "Log.h"
+#include <algorithm>
 
-void WaypointMgr::Load()
+namespace
+{
+    // expects the columns point, position_x, position_y, position_z, orientation, move_type, delay, action, action_chance
+    Optional<WaypointNode> ReadNode(uint32 pathId, Field const* fields)
+    {
+        WaypointNode waypoint;
+        waypoint.id = fields[0].GetUInt32();
+        waypoint.x = fields[1].GetFloat();
+        waypoint.y = fields[2].GetFloat();
+        waypoint.z = fields[3].GetFloat();
+        if (!fields[4].IsNull())
+            waypoint.orientation = fields[4].GetFloat();
+
+        Trinity::NormalizeMapCoord(waypoint.x);
+        Trinity::NormalizeMapCoord(waypoint.y);
+
+        waypoint.moveType = fields[5].GetUInt32();
+        if (waypoint.moveType >= WAYPOINT_MOVE_TYPE_MAX)
+        {
+            TC_LOG_ERROR("sql.sql", "Waypoint {} of path {} in waypoint_data has invalid move_type, ignoring", waypoint.id, pathId);
+            return {};
+        }
+
+        waypoint.delay = fields[6].GetUInt32();
+        waypoint.eventId = fields[7].GetUInt32();
+        waypoint.eventChance = uint8(fields[8].GetInt16());
+        return waypoint;
+    }
+
+    bool IsSameNode(WaypointNode const& left, WaypointNode const& right)
+    {
+        return left.id == right.id && left.x == right.x && left.y == right.y && left.z == right.z && left.orientation == right.orientation
+            && left.delay == right.delay && left.eventId == right.eventId && left.moveType == right.moveType && left.eventChance == right.eventChance;
+    }
+}
+
+std::unordered_set<uint32> WaypointMgr::Load()
 {
     uint32 oldMSTime = getMSTime();
+
+    std::unordered_set<uint32> changedPaths;
 
     //                                                0    1         2           3          4            5           6        7      8           9
     QueryResult result = WorldDatabase.Query("SELECT id, point, position_x, position_y, position_z, orientation, move_type, delay, action, action_chance FROM waypoint_data ORDER BY id, point");
@@ -31,51 +70,30 @@ void WaypointMgr::Load()
     if (!result)
     {
         TC_LOG_INFO("server.loading", ">> Loaded 0 waypoints. DB table `waypoint_data` is empty!");
-        return;
+        return changedPaths;
     }
 
+    std::unordered_map<uint32, std::vector<WaypointNode>> loadedPaths;
     uint32 count = 0;
 
     do
     {
-        Field* fields = result->Fetch();
+        Field const* fields = result->Fetch();
         uint32 pathId = fields[0].GetUInt32();
-        float x = fields[2].GetFloat();
-        float y = fields[3].GetFloat();
-        float z = fields[4].GetFloat();
-        Optional<float> o;
-        if (!fields[5].IsNull())
-            o = fields[5].GetFloat();
-
-        Trinity::NormalizeMapCoord(x);
-        Trinity::NormalizeMapCoord(y);
-
-        WaypointNode waypoint;
-        waypoint.id = fields[1].GetUInt32();
-        waypoint.x = x;
-        waypoint.y = y;
-        waypoint.z = z;
-        waypoint.orientation = o;
-        waypoint.moveType = fields[6].GetUInt32();
-
-        if (waypoint.moveType >= WAYPOINT_MOVE_TYPE_MAX)
+        if (Optional<WaypointNode> waypoint = ReadNode(pathId, fields + 1))
         {
-            TC_LOG_ERROR("sql.sql", "Waypoint {} in waypoint_data has invalid move_type, ignoring", waypoint.id);
-            continue;
+            loadedPaths[pathId].push_back(*waypoint);
+            ++count;
         }
-
-        waypoint.delay = fields[7].GetUInt32();
-        waypoint.eventId = fields[8].GetUInt32();
-        waypoint.eventChance = fields[9].GetInt16();
-
-        WaypointPath& path = _waypointStore[pathId];
-        path.id = pathId;
-        path.nodes.push_back(std::move(waypoint));
-        ++count;
     }
     while (result->NextRow());
 
+    for (auto& [pathId, nodes] : loadedPaths)
+        if (SetNodes(pathId, std::move(nodes)))
+            changedPaths.insert(pathId);
+
     TC_LOG_INFO("server.loading", ">> Loaded {} waypoints in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
+    return changedPaths;
 }
 
 WaypointMgr* WaypointMgr::instance()
@@ -95,45 +113,27 @@ void WaypointMgr::ReloadPath(uint32 id)
     if (!result)
         return;
 
-    std::vector<WaypointNode> values;
+    std::vector<WaypointNode> nodes;
     do
     {
-        Field* fields = result->Fetch();
-        float x = fields[1].GetFloat();
-        float y = fields[2].GetFloat();
-        float z = fields[3].GetFloat();
-        Optional<float> o;
-        if (!fields[4].IsNull())
-            o = fields[4].GetFloat();
-
-        Trinity::NormalizeMapCoord(x);
-        Trinity::NormalizeMapCoord(y);
-
-        WaypointNode waypoint;
-        waypoint.id = fields[0].GetUInt32();
-        waypoint.x = x;
-        waypoint.y = y;
-        waypoint.z = z;
-        waypoint.orientation = o;
-        waypoint.moveType = fields[5].GetUInt32();
-
-        if (waypoint.moveType >= WAYPOINT_MOVE_TYPE_MAX)
-        {
-            TC_LOG_ERROR("sql.sql", "Waypoint {} in waypoint_data has invalid move_type, ignoring", waypoint.id);
-            continue;
-        }
-
-        waypoint.delay = fields[6].GetUInt32();
-        waypoint.eventId = fields[7].GetUInt32();
-        waypoint.eventChance = fields[8].GetUInt8();
-
-        values.push_back(std::move(waypoint));
+        if (Optional<WaypointNode> waypoint = ReadNode(id, result->Fetch()))
+            nodes.push_back(*waypoint);
     }
     while (result->NextRow());
 
-    WaypointPath& path = _waypointStore[id];
+    SetNodes(id, std::move(nodes));
+}
+
+bool WaypointMgr::SetNodes(uint32 id, std::vector<WaypointNode>&& nodes)
+{
+    auto [itr, isNew] = _waypointStore.try_emplace(id);
+    WaypointPath& path = itr->second;
+    if (!isNew && std::equal(path.nodes.begin(), path.nodes.end(), nodes.begin(), nodes.end(), IsSameNode))
+        return false;
+
     path.id = id;
-    path.nodes = std::move(values);
+    path.nodes = std::move(nodes);
+    return true;
 }
 
 WaypointPath const* WaypointMgr::GetPath(uint32 id) const

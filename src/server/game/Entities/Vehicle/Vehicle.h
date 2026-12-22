@@ -65,6 +65,8 @@ class TC_GAME_API Vehicle : public TransportBase
         VehicleSeatEntry const* GetSeatForPassenger(Unit const* passenger) const;
 
         void RemovePendingEventsForPassenger(Unit* passenger);
+        /// True while a passenger waits for its next update to take the seat
+        bool HasPendingPassengers() const { return !_pendingJoinEvents.empty(); }
 
         Milliseconds GetDespawnDelay();
 

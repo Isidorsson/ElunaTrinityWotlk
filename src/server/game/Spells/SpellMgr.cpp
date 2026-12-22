@@ -774,7 +774,8 @@ bool SpellArea::IsFitToRequirements(Player const* player, uint32 newZone, uint32
 void SpellMgr::UnloadSpellInfoChains()
 {
     for (SpellChainMap::iterator itr = mSpellChains.begin(); itr != mSpellChains.end(); ++itr)
-        mSpellInfoMap[itr->first]->ChainEntry = nullptr;
+        if (SpellInfo* spellInfo = _GetSpellInfo(itr->first))
+            spellInfo->ChainEntry = nullptr;
 
     mSpellChains.clear();
 }
@@ -784,12 +785,8 @@ void SpellMgr::LoadSpellTalentRanks()
     // cleanup core data before reload - remove reference to ChainNode from SpellInfo
     UnloadSpellInfoChains();
 
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    for (TalentEntry const* talentInfo : sTalentStore.GetCurrentRecords())
     {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        if (!talentInfo)
-            continue;
-
         SpellInfo const* lastSpell = nullptr;
         for (uint8 rank = MAX_TALENT_RANK - 1; rank > 0; --rank)
         {
@@ -806,7 +803,7 @@ void SpellMgr::LoadSpellTalentRanks()
         SpellInfo const* firstSpell = GetSpellInfo(talentInfo->SpellRank[0]);
         if (!firstSpell)
         {
-            TC_LOG_ERROR("spells", "SpellMgr::LoadSpellTalentRanks: First Rank Spell {} for TalentEntry {} does not exist.", talentInfo->SpellRank[0], i);
+            TC_LOG_ERROR("spells", "SpellMgr::LoadSpellTalentRanks: First Rank Spell {} for TalentEntry {} does not exist.", talentInfo->SpellRank[0], talentInfo->ID);
             continue;
         }
 
@@ -820,7 +817,7 @@ void SpellMgr::LoadSpellTalentRanks()
             SpellInfo const* currentSpell = GetSpellInfo(spellId);
             if (!currentSpell)
             {
-                TC_LOG_ERROR("spells", "SpellMgr::LoadSpellTalentRanks: Spell {} (Rank: {}) for TalentEntry {} does not exist.", spellId, rank + 1, i);
+                TC_LOG_ERROR("spells", "SpellMgr::LoadSpellTalentRanks: Spell {} (Rank: {}) for TalentEntry {} does not exist.", spellId, rank + 1, talentInfo->ID);
                 break;
             }
 
@@ -1212,6 +1209,12 @@ void SpellMgr::LoadSpellTargetPositions()
         if (!spellInfo)
         {
             TC_LOG_ERROR("sql.sql", "Spell (Id: {}) listed in `spell_target_position` does not exist.", spellId);
+            continue;
+        }
+
+        if (effIndex >= MAX_SPELL_EFFECTS)
+        {
+            TC_LOG_ERROR("sql.sql", "Spell (Id: {}) listed in `spell_target_position` has an invalid EffectIndex {}, skipped.", spellId, effIndex);
             continue;
         }
 
@@ -1928,28 +1931,40 @@ void SpellMgr::LoadSkillLineAbilityMap()
 
     uint32 count = 0;
 
-    for (uint32 i = 0; i < sSkillLineAbilityStore.GetNumRows(); ++i)
+    for (SkillLineAbilityEntry const* SkillInfo : sSkillLineAbilityStore.GetCurrentRecords())
     {
-        SkillLineAbilityEntry const* SkillInfo = sSkillLineAbilityStore.LookupEntry(i);
-        if (!SkillInfo)
-            continue;
-
         mSkillLineAbilityMap.insert(SkillLineAbilityMap::value_type(SkillInfo->Spell, SkillInfo));
         ++count;
     }
-
-    // Don't autolearn secondary variant of Seal of Righteousness - it is learned together with Judgement of Light
-    if (SkillLineAbilityEntry* sealOfRighteousnessR2 = const_cast<SkillLineAbilityEntry*>(sSkillLineAbilityStore.LookupEntry(11957)))
-        sealOfRighteousnessR2->AcquireMethod = 0;
 
     TC_LOG_INFO("server.loading", ">> Loaded {} SkillLineAbility MultiMap Data in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
 }
 
 void SpellMgr::LoadSpellPetAuras()
 {
-    uint32 oldMSTime = getMSTime();
+    SpellPetAuraMap petAuras;
+    ReadSpellPetAuras(petAuras);
+    ReplaceSpellPetAuras(std::move(petAuras));
+}
 
-    mSpellPetAuraMap.clear();                                  // need for reload case
+// Players keep pointers to the pet auras of their talents: overwrite these and never free one
+void SpellMgr::ReplaceSpellPetAuras(SpellPetAuraMap&& petAuras)
+{
+    for (auto& [key, petAura] : mSpellPetAuraMap)
+        petAura = PetAura();
+
+    mRetiredSpellPetAuraMap.merge(mSpellPetAuraMap);
+
+    for (auto& [key, petAura] : petAuras)
+    {
+        mSpellPetAuraMap.insert(mRetiredSpellPetAuraMap.extract(key));
+        mSpellPetAuraMap[key] = std::move(petAura);
+    }
+}
+
+void SpellMgr::ReadSpellPetAuras(SpellPetAuraMap& petAuras) const
+{
+    uint32 oldMSTime = getMSTime();
 
     //                                                  0       1       2    3
     QueryResult result = WorldDatabase.Query("SELECT spell, effectId, pet, aura FROM spell_pet_auras");
@@ -1969,8 +1984,14 @@ void SpellMgr::LoadSpellPetAuras()
         uint32 pet = fields[2].GetUInt32();
         uint32 aura = fields[3].GetUInt32();
 
-        SpellPetAuraMap::iterator itr = mSpellPetAuraMap.find((spell << 8) + eff);
-        if (itr != mSpellPetAuraMap.end())
+        if (eff >= MAX_SPELL_EFFECTS)
+        {
+            TC_LOG_ERROR("sql.sql", "The spell {} listed in `spell_pet_auras` has an invalid effectId {}, skipped.", spell, eff);
+            continue;
+        }
+
+        SpellPetAuraMap::iterator itr = petAuras.find((spell << 8) + eff);
+        if (itr != petAuras.end())
             itr->second.AddAura(pet, aura);
         else
         {
@@ -1996,7 +2017,7 @@ void SpellMgr::LoadSpellPetAuras()
             }
 
             PetAura pa(pet, aura, spellInfo->GetEffect(eff).TargetA.GetTarget() == TARGET_UNIT_PET, spellInfo->GetEffect(eff).CalcValue());
-            mSpellPetAuraMap[(spell<<8) + eff] = pa;
+            petAuras[(spell<<8) + eff] = pa;
         }
 
         ++count;
@@ -2011,7 +2032,7 @@ void SpellMgr::LoadEnchantCustomAttr()
     uint32 oldMSTime = getMSTime();
 
     uint32 size = sSpellItemEnchantmentStore.GetNumRows();
-    mEnchantCustomAttr.resize(size, false);
+    mEnchantCustomAttr.assign(size, false);
 
     uint32 count = 0;
     for (uint32 i = 0; i < GetSpellInfoStoreSize(); ++i)
@@ -2086,9 +2107,13 @@ void SpellMgr::LoadSpellEnchantProcData()
 
 void SpellMgr::LoadSpellLinked()
 {
-    uint32 oldMSTime = getMSTime();
-
     mSpellLinkedMap.clear();    // need for reload case
+    ReadSpellLinked(mSpellLinkedMap);
+}
+
+void SpellMgr::ReadSpellLinked(SpellLinkedMap& links) const
+{
+    uint32 oldMSTime = getMSTime();
 
     //                                                0              1             2
     QueryResult result = WorldDatabase.Query("SELECT spell_trigger, spell_effect, type FROM spell_linked_spell");
@@ -2135,7 +2160,7 @@ void SpellMgr::LoadSpellLinked()
             else
                 trigger -= SPELL_LINKED_MAX_SPELLS * type;
         }
-        mSpellLinkedMap[trigger].push_back(effect);
+        links[trigger].push_back(effect);
 
         ++count;
     } while (result->NextRow());
@@ -2521,25 +2546,13 @@ void SpellMgr::LoadSpellInfoStore()
     uint32 oldMSTime = getMSTime();
 
     UnloadSpellInfoStore();
+    std::string const error = FindInvalidSpellEntry();
+    ASSERT(error.empty(), "%s", error.c_str());
+
     mSpellInfoMap.resize(sSpellStore.GetNumRows(), nullptr);
 
     for (SpellEntry const* spellEntry : sSpellStore)
         mSpellInfoMap[spellEntry->ID] = new SpellInfo(spellEntry);
-
-    for (uint32 spellIndex = 0; spellIndex < GetSpellInfoStoreSize(); ++spellIndex)
-    {
-        if (!mSpellInfoMap[spellIndex])
-            continue;
-
-        for (SpellEffectInfo const& spellEffectInfo : mSpellInfoMap[spellIndex]->GetEffects())
-        {
-            //ASSERT(effect.EffectIndex < MAX_SPELL_EFFECTS, "MAX_SPELL_EFFECTS must be at least %u", effect.EffectIndex + 1);
-            ASSERT(spellEffectInfo.Effect < TOTAL_SPELL_EFFECTS, "TOTAL_SPELL_EFFECTS must be at least %u", spellEffectInfo.Effect + 1);
-            ASSERT(spellEffectInfo.ApplyAuraName < TOTAL_AURAS, "TOTAL_AURAS must be at least %u", spellEffectInfo.ApplyAuraName + 1);
-            ASSERT(spellEffectInfo.TargetA.GetTarget() < TOTAL_SPELL_TARGETS, "TOTAL_SPELL_TARGETS must be at least %u", spellEffectInfo.TargetA.GetTarget() + 1);
-            ASSERT(spellEffectInfo.TargetB.GetTarget() < TOTAL_SPELL_TARGETS, "TOTAL_SPELL_TARGETS must be at least %u", spellEffectInfo.TargetB.GetTarget() + 1);
-        }
-    }
 
     TC_LOG_INFO("server.loading", ">> Loaded SpellInfo store in {} ms", GetMSTimeDiffToNow(oldMSTime));
 }
@@ -5026,6 +5039,13 @@ void SpellMgr::LoadSpellInfoCorrections()
         }
     }
 
+    ApplyDbcCorrections();
+
+    TC_LOG_INFO("server.loading", ">> Loaded SpellInfo corrections in {} ms", GetMSTimeDiffToNow(oldMSTime));
+}
+
+void SpellMgr::ApplyDbcCorrections()
+{
     if (SummonPropertiesEntry* properties = const_cast<SummonPropertiesEntry*>(sSummonPropertiesStore.LookupEntry(121)))
         properties->Title = SUMMON_TYPE_TOTEM;
     if (SummonPropertiesEntry* properties = const_cast<SummonPropertiesEntry*>(sSummonPropertiesStore.LookupEntry(647))) // 52893
@@ -5036,7 +5056,9 @@ void SpellMgr::LoadSpellInfoCorrections()
     if (LockEntry* entry = const_cast<LockEntry*>(sLockStore.LookupEntry(36))) // 3366 Opening, allows to open without proper key
         entry->Type[2] = LOCK_KEY_NONE;
 
-    TC_LOG_INFO("server.loading", ">> Loaded SpellInfo corrections in {} ms", GetMSTimeDiffToNow(oldMSTime));
+    // Don't autolearn secondary variant of Seal of Righteousness - it is learned together with Judgement of Light
+    if (SkillLineAbilityEntry* sealOfRighteousnessR2 = const_cast<SkillLineAbilityEntry*>(sSkillLineAbilityStore.LookupEntry(11957)))
+        sealOfRighteousnessR2->AcquireMethod = 0;
 }
 
 void SpellMgr::LoadSpellInfoSpellSpecificAndAuraState()

@@ -19,9 +19,9 @@
 #include "Common.h"
 #include "DatabaseEnv.h"
 #include "Errors.h"
-#include "Log.h"
 #include "StringFormat.h"
-#include <sstream>
+#include <algorithm>
+#include <cstring>
 
 DBCDatabaseLoader::DBCDatabaseLoader(char const* tableName, char const* dbFormatString, char const* primaryKey, char const* dbcFormatString, std::vector<char*>& stringPool)
     : _sqlTableName(tableName), _formatString(dbFormatString), _indexName(primaryKey), _dbcFormat(dbcFormatString), _sqlIndexPos(0), _recordSize(0), _stringPool(stringPool)
@@ -55,141 +55,116 @@ DBCDatabaseLoader::DBCDatabaseLoader(char const* tableName, char const* dbFormat
 
 static char const* nullStr = "";
 
-char* DBCDatabaseLoader::Load(uint32& records, char**& indexTable)
+// A failed query looks like an empty table, only a query that always returns a row can tell them apart
+bool DBCDatabaseLoader::IsReadable() const
 {
+    std::string const query = Trinity::StringFormat("SELECT COUNT(*) FROM {}", _sqlTableName);
+    return WorldDatabase.Query(query.c_str()) != nullptr;
+}
+
+std::string DBCDatabaseLoader::CheckResult(ResultSet& result, DBCLoadMode mode) const
+{
+    std::size_t const expected = std::count(_formatString, _formatString + strlen(_formatString), char(FT_SQL_PRESENT));
+    if (result.GetFieldCount() != expected)
+        return Trinity::StringFormat("table {} has {} columns, the server expects {}", _sqlTableName, result.GetFieldCount(), expected);
+
+    // the query returns the largest id first
+    uint32 const maxId = result.Fetch()[_sqlIndexPos].GetUInt32();
+    if (maxId >= DBCFileLoader::GetIdLimit(mode))
+        return Trinity::StringFormat("table {} has the invalid id {}", _sqlTableName, maxId);
+
+    return "";
+}
+
+void DBCDatabaseLoader::GrowIndex(uint32& records, char**& indexTable, uint32 newSize)
+{
+    if (newSize <= records)
+        return;
+
+    char** newTable = new char*[newSize]();
+    if (records)
+        memcpy(newTable, indexTable, records * sizeof(char*));
+
+    delete[] indexTable;
+    indexTable = newTable;
+    records = newSize;
+}
+
+char* DBCDatabaseLoader::Load(uint32& records, char**& indexTable, DBCLoadMode mode, std::string& error)
+{
+    ASSERT(strlen(_formatString) == strlen(_dbcFormat), "DB and DBC format strings do not have the same length for '%s'", _sqlTableName);
+
     std::string query = Trinity::StringFormat("SELECT * FROM {} ORDER BY {} DESC;", _sqlTableName, _indexName);
 
     // no error if empty set
     QueryResult result = WorldDatabase.Query(query.c_str());
     if (!result)
-        return nullptr;
-
-    // Check if sql index pos is valid
-    if (int32(result->GetFieldCount() - 1) < _sqlIndexPos)
     {
-        ABORT_MSG("Invalid index pos for dbc: '%s'", _sqlTableName);
+        if (!IsReadable())
+            error = Trinity::StringFormat("table {} can not be read", _sqlTableName);
+
         return nullptr;
     }
 
-    // Resize index table
-    // database query *MUST* contain ORDER BY `index_field` DESC clause
-    uint32 indexTableSize = std::max(records, (*result)[_sqlIndexPos].GetUInt32() + 1);
-    if (indexTableSize > records)
-    {
-        char** tmpIdxTable = new char*[indexTableSize];
-        memset(tmpIdxTable, 0, indexTableSize * sizeof(char*));
-        memcpy(tmpIdxTable, indexTable, records * sizeof(char*));
-        delete[] indexTable;
-        indexTable = tmpIdxTable;
-    }
+    error = CheckResult(*result, mode);
+    if (!error.empty())
+        return nullptr;
+
+    GrowIndex(records, indexTable, (*result)[_sqlIndexPos].GetUInt32() + 1);
 
     std::unique_ptr<char[]> dataTable = std::make_unique<char[]>(result->GetRowCount() * _recordSize);
-    std::unique_ptr<uint32[]> newIndexes = std::make_unique<uint32[]>(result->GetRowCount());
-    uint32 newRecords = 0;
-
-    // Insert sql data into the data array
+    char* record = dataTable.get();
     do
     {
         Field* fields = result->Fetch();
-
-        uint32 indexValue = fields[_sqlIndexPos].GetUInt32();
-
-        char* dataValue = indexTable[indexValue];
-        if (!dataValue)
+        uint32 const id = fields[_sqlIndexPos].GetUInt32();
+        if (indexTable[id])
         {
-            newIndexes[newRecords] = indexValue;
-            dataValue = &dataTable[newRecords++ * _recordSize];
-        }
-        else
-        {
-            // Attempt to overwrite existing data
-            ABORT_MSG("Index %d already exists in dbc:'%s'", indexValue, _sqlTableName);
-            return nullptr;
+            // The index already points to records of this block
+            error = Trinity::StringFormat("id {} exists in the DBC file and in table {}", id, _sqlTableName);
+            return dataTable.release();
         }
 
-        uint32 dataOffset = 0;
-        uint32 sqlColumnNumber = 0;
-        char const* dbcFormat = _dbcFormat;
-        char const* sqlFormat = _formatString;
-        for (; (*dbcFormat || *sqlFormat); ++dbcFormat, ++sqlFormat)
-        {
-            if (!*dbcFormat || !*sqlFormat)
-            {
-                ABORT_MSG("DB and DBC format strings do not have the same length for '%s'", _sqlTableName);
-                return nullptr;
-            }
-            if (!*dbcFormat)
-                break;
-            switch (*sqlFormat)
-            {
-                case FT_SQL_PRESENT:
-                    switch (*dbcFormat)
-                    {
-                        case FT_FLOAT:
-                            *reinterpret_cast<float*>(&dataValue[dataOffset]) = fields[sqlColumnNumber].GetFloat();
-                            dataOffset += sizeof(float);
-                            break;
-                        case FT_IND:
-                        case FT_INT:
-                            *reinterpret_cast<uint32*>(&dataValue[dataOffset]) = fields[sqlColumnNumber].GetUInt32();
-                            dataOffset += sizeof(uint32);
-                            break;
-                        case FT_BYTE:
-                            *reinterpret_cast<uint8*>(&dataValue[dataOffset]) = fields[sqlColumnNumber].GetUInt8();
-                            dataOffset += sizeof(uint8);
-                            break;
-                        case FT_STRING:
-                            *reinterpret_cast<char**>(&dataValue[dataOffset]) = CloneStringToPool(fields[sqlColumnNumber].GetString());
-                            dataOffset += sizeof(char*);
-                            break;
-                        case FT_SORT:
-                            break;
-                        default:
-                            ABORT_MSG("Unsupported data type '%c' marked present in table '%s'", *dbcFormat, _sqlTableName);
-                            return nullptr;
-                    }
-                    ++sqlColumnNumber;
-                    break;
-                case FT_SQL_ABSENT:
-                    switch (*dbcFormat)
-                    {
-                        case FT_FLOAT:
-                            *reinterpret_cast<float*>(&dataValue[dataOffset]) = 0.0f;
-                            dataOffset += sizeof(float);
-                            break;
-                        case FT_IND:
-                        case FT_INT:
-                            *reinterpret_cast<uint32*>(&dataValue[dataOffset]) = uint32(0);
-                            dataOffset += sizeof(uint32);
-                            break;
-                        case FT_BYTE:
-                            *reinterpret_cast<uint8*>(&dataValue[dataOffset]) = uint8(0);
-                            dataOffset += sizeof(uint8);
-                            break;
-                        case FT_STRING:
-                            *reinterpret_cast<char**>(&dataValue[dataOffset]) = const_cast<char*>(nullStr);
-                            dataOffset += sizeof(char*);
-                            break;
-                    }
-                    break;
-                default:
-                    ABORT_MSG("Invalid DB format string for '%s'", _sqlTableName);
-                    return nullptr;
-            }
-        }
-        ASSERT(sqlColumnNumber == result->GetFieldCount(), "SQL format string does not match database for table: '%s'", _sqlTableName);
-        ASSERT(dataOffset == _recordSize);
+        FillRecord(fields, record);
+        indexTable[id] = record;
+        record += _recordSize;
     } while (result->NextRow());
 
-    ASSERT(newRecords == result->GetRowCount());
-
-    // insert new records to index table
-    for (uint32 i = 0; i < newRecords; ++i)
-        indexTable[newIndexes[i]] = &dataTable[i * _recordSize];
-
-    records = indexTableSize;
-
     return dataTable.release();
+}
+
+void DBCDatabaseLoader::FillRecord(Field* fields, char* record)
+{
+    for (std::size_t i = 0; _dbcFormat[i]; ++i)
+    {
+        // An absent column leaves the zero the block was created with
+        Field const* field = _formatString[i] == FT_SQL_PRESENT ? fields++ : nullptr;
+        switch (_dbcFormat[i])
+        {
+            case FT_FLOAT:
+                *reinterpret_cast<float*>(record) = field ? field->GetFloat() : 0.0f;
+                record += sizeof(float);
+                break;
+            case FT_IND:
+            case FT_INT:
+                *reinterpret_cast<uint32*>(record) = field ? field->GetUInt32() : 0;
+                record += sizeof(uint32);
+                break;
+            case FT_BYTE:
+                *reinterpret_cast<uint8*>(record) = field ? field->GetUInt8() : 0;
+                record += sizeof(uint8);
+                break;
+            case FT_STRING:
+                *reinterpret_cast<char const**>(record) = field ? CloneStringToPool(field->GetString()) : nullStr;
+                record += sizeof(char*);
+                break;
+            case FT_SORT:
+                break;
+            default:
+                ASSERT(!field, "Unsupported data type '%c' marked present in table '%s'", _dbcFormat[i], _sqlTableName);
+                break;
+        }
+    }
 }
 
 char* DBCDatabaseLoader::CloneStringToPool(std::string const& str)

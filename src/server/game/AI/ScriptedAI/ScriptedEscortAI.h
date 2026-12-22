@@ -82,7 +82,7 @@ struct TC_GAME_API EscortAI : public ScriptedAI
         uint32 _escortState;
         float _maxPlayerDistance;
 
-        Quest const* _escortQuest; // generally passed in Start() when regular escort script.
+        uint32 _escortQuestId; // generally passed in Start() when regular escort script. No pointer: a quest reload replaces the objects
 
         WaypointPath _path;
 

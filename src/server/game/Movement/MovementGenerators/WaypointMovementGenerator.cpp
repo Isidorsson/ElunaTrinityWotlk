@@ -18,7 +18,6 @@
 #include "WaypointMovementGenerator.h"
 #include "Creature.h"
 #include "CreatureAI.h"
-#include "Errors.h"
 #include "Log.h"
 #include "Map.h"
 #include "MovementDefines.h"
@@ -86,7 +85,7 @@ bool WaypointMovementGenerator<Creature>::GetResetPosition(Unit* /*owner*/, floa
     if (!_path || _path->nodes.empty())
         return false;
 
-    ASSERT(_currentNode < _path->nodes.size(), "WaypointMovementGenerator::GetResetPosition: tried to reference a node id (%u) which is not included in path (%u)", _currentNode, _path->id);
+    ClampCurrentNode();
     WaypointNode const &waypoint = _path->nodes.at(_currentNode);
 
     x = waypoint.x;
@@ -239,7 +238,7 @@ void WaypointMovementGenerator<Creature>::OnArrived(Creature* owner)
     if (!_path || _path->nodes.empty())
         return;
 
-    ASSERT(_currentNode < _path->nodes.size(), "WaypointMovementGenerator::OnArrived: tried to reference a node id (%u) which is not included in path (%u)", _currentNode, _path->id);
+    ClampCurrentNode();
     WaypointNode const& waypoint = _path->nodes[_currentNode];
     if (waypoint.delay)
     {
@@ -279,14 +278,14 @@ void WaypointMovementGenerator<Creature>::StartMove(Creature* owner, bool relaun
         return;
     }
 
+    ClampCurrentNode();
+
     bool const transportPath = owner->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT) && !owner->GetTransGUID().IsEmpty();
 
     if (HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED) && HasFlag(MOVEMENTGENERATOR_FLAG_INITIALIZED))
     {
         if (ComputeNextNode())
         {
-            ASSERT(_currentNode < _path->nodes.size(), "WaypointMovementGenerator::StartMove: tried to reference a node id (%u) which is not included in path (%u)", _currentNode, _path->id);
-
             // inform AI
             if (CreatureAI* AI = owner->AI())
                 AI->WaypointStarted(_path->nodes[_currentNode].id, _path->id);
@@ -330,7 +329,11 @@ void WaypointMovementGenerator<Creature>::StartMove(Creature* owner, bool relaun
             AI->WaypointStarted(_path->nodes[_currentNode].id, _path->id);
     }
 
-    ASSERT(_currentNode < _path->nodes.size(), "WaypointMovementGenerator::StartMove: tried to reference a node id (%u) which is not included in path (%u)", _currentNode, _path->id);
+    // the AI hooks above can replace the nodes
+    if (_path->nodes.empty())
+        return;
+
+    ClampCurrentNode();
     WaypointNode const &waypoint = _path->nodes[_currentNode];
 
     RemoveFlag(MOVEMENTGENERATOR_FLAG_TRANSITORY | MOVEMENTGENERATOR_FLAG_INFORM_ENABLED | MOVEMENTGENERATOR_FLAG_TIMED_PAUSED);
@@ -372,6 +375,12 @@ void WaypointMovementGenerator<Creature>::StartMove(Creature* owner, bool relaun
 
     // inform formation
     owner->SignalFormationMovement();
+}
+
+void WaypointMovementGenerator<Creature>::ClampCurrentNode()
+{
+    if (_currentNode >= _path->nodes.size())
+        _currentNode = _path->nodes.size() - 1;
 }
 
 bool WaypointMovementGenerator<Creature>::ComputeNextNode()

@@ -52,6 +52,7 @@
 #include "IPLocation.h"
 #include "Language.h"
 #include "LFGMgr.h"
+#include "LiveReloadMgr.h"
 #include "Log.h"
 #include "LootItemStorage.h"
 #include "LootMgr.h"
@@ -1669,6 +1670,8 @@ void World::SetInitialWorldSettings()
     ///- Initialize game event manager
     sGameEventMgr->Initialize();
 
+    sLiveReloadMgr->RememberLoadStart();
+
     ///- Loading strings. Getting no records means core load has to be canceled because no error message can be output.
 
     TC_LOG_INFO("server.loading", "Loading Trinity strings...");
@@ -2304,6 +2307,8 @@ void World::SetInitialWorldSettings()
         });
     }
 
+    sLiveReloadMgr->Initialize();
+
     uint32 startupDuration = GetMSTimeDiffToNow(startupBegin);
 
     TC_LOG_INFO("server.worldserver", "World initialized in {} minutes {} seconds", (startupDuration / 60000), ((startupDuration % 60000) / 1000));
@@ -2496,6 +2501,12 @@ void World::Update(uint32 diff)
         TC_METRIC_TIMER("world_update_time", TC_METRIC_TAG("type", "Update HotSwap"));
         sScriptReloadMgr->Update();
         m_timers[WUPDATE_CHECK_FILECHANGES].Reset();
+    }
+
+    {
+        /// <li> Handle changes of world tables and DBC files, before sessions and maps use the data
+        TC_METRIC_TIMER("world_update_time", TC_METRIC_TAG("type", "Update live reload"));
+        sLiveReloadMgr->Update(diff);
     }
 
     {

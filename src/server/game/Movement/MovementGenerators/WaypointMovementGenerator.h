@@ -57,6 +57,8 @@ class WaypointMovementGenerator<Creature> : public MovementGeneratorMedium<Creat
         void OnArrived(Creature*);
         void StartMove(Creature*, bool relaunch = false);
         bool ComputeNextNode();
+        // A path can lose nodes while a creature is on it, when waypoint_data is loaded again. Expects a path with nodes
+        void ClampCurrentNode();
         bool UpdateTimer(uint32 diff)
         {
             _nextMoveTime.Update(diff);

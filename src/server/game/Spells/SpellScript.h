@@ -70,7 +70,7 @@ class TC_GAME_API _SpellScript
         virtual bool _Validate(SpellInfo const* entry);
 
     public:
-        _SpellScript() : m_currentScriptState(SPELL_SCRIPT_STATE_NONE), m_scriptName(nullptr), m_scriptSpellId(0) {}
+        _SpellScript() : m_currentScriptState(SPELL_SCRIPT_STATE_NONE), m_scriptSpellId(0) {}
         virtual ~_SpellScript() { }
         void _Register();
         void _Unload();
@@ -113,7 +113,7 @@ class TC_GAME_API _SpellScript
         };
 
         uint8 m_currentScriptState;
-        std::string const* m_scriptName;
+        std::string m_scriptName; // a copy: a hot swapped script module frees the original while auras still use it
         uint32 m_scriptSpellId;
 
     private:

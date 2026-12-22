@@ -842,6 +842,10 @@ class TC_GAME_API ScriptMgr
         void IncreaseScriptCount() { ++_scriptCount; }
         void DecreaseScriptCount() { --_scriptCount; }
 
+    public:
+        /// Builds the per spell data of the scripted AIs again, for a spell store that changed or grew.
+        void ReloadSpellSummary() { FillSpellSummary(); }
+
     public: /* Initialization */
         static ScriptMgr* instance();
 

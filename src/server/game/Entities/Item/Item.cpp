@@ -294,6 +294,46 @@ bool Item::Create(ObjectGuid::LowType guidlow, uint32 itemId, Player const* owne
     return true;
 }
 
+void Item::AddToWorld()
+{
+    // a reload of item_template does not reach the items in auctions and guild banks, they catch up here
+    if (!IsInWorld() && !IsEquipped())
+        SyncWithTemplate();
+
+    Object::AddToWorld();
+}
+
+bool Item::SyncWithTemplate()
+{
+    // a wrapped item has the entry of the wrapping paper but keeps its own durability
+    ItemTemplate const* itemTemplate = GetTemplate();
+    if (!itemTemplate || IsWrapped())
+        return false;
+
+    if (GetItemRandomPropertyId() < 0)
+        UpdateItemSuffixFactor();
+
+    uint32 const oldMaxDurability = GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+    if (oldMaxDurability == itemTemplate->MaxDurability)
+        return false;
+
+    bool const wasUndamaged = GetUInt32Value(ITEM_FIELD_DURABILITY) == oldMaxDurability;
+    SetMaxDurability(itemTemplate->MaxDurability);
+    if (wasUndamaged)
+        SetDurability(itemTemplate->MaxDurability);
+
+    return true;
+}
+
+void Item::SetMaxDurability(uint32 maxDurability)
+{
+    SetUInt32Value(ITEM_FIELD_MAXDURABILITY, maxDurability);
+
+    // CalculateDurabilityRepairCost asserts on more than the maximum
+    if (GetUInt32Value(ITEM_FIELD_DURABILITY) > maxDurability && !IsWrapped())
+        SetDurability(maxDurability);
+}
+
 std::string const& Item::GetNameForLocaleIdx(LocaleConstant locale) const
 {
     return GetTemplate()->GetName(locale);
@@ -974,6 +1014,27 @@ bool Item::GemsFitSockets() const
     return true;
 }
 
+bool Item::UpdateSocketBonus()
+{
+    bool hasGem = false;
+    for (uint32 slot = SOCK_ENCHANTMENT_SLOT; slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS; ++slot)
+        hasGem |= GetEnchantmentId(EnchantmentSlot(slot)) != 0;
+
+    if (!hasGem)
+        return false;
+
+    uint32 const bonus = GemsFitSockets() ? GetTemplate()->GetSocketBonus() : 0;
+    if (GetEnchantmentId(BONUS_ENCHANTMENT_SLOT) == bonus)
+        return false;
+
+    // not SetEnchantment, it needs an owner who is online and logs an enchantment to him
+    uint32 const field = ITEM_FIELD_ENCHANTMENT_1_1 + BONUS_ENCHANTMENT_SLOT * MAX_ENCHANTMENT_OFFSET;
+    SetUInt32Value(field + ENCHANTMENT_ID_OFFSET, bonus);
+    SetUInt32Value(field + ENCHANTMENT_DURATION_OFFSET, 0);
+    SetUInt32Value(field + ENCHANTMENT_CHARGES_OFFSET, 0);
+    return true;
+}
+
 uint8 Item::GetGemCountWithID(uint32 GemID) const
 {
     uint8 count = 0;
@@ -991,6 +1052,16 @@ uint8 Item::GetGemCountWithID(uint32 GemID) const
             ++count;
     }
     return count;
+}
+
+bool Item::HasGemOf(std::unordered_set<uint32> const& gemEntries) const
+{
+    for (uint32 slot = SOCK_ENCHANTMENT_SLOT; slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS; ++slot)
+        if (SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(GetEnchantmentId(EnchantmentSlot(slot))))
+            if (gemEntries.contains(enchant->SrcItemID))
+                return true;
+
+    return false;
 }
 
 uint8 Item::GetGemCountWithLimitCategory(uint32 limitCategory) const

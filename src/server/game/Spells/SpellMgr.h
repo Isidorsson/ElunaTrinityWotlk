@@ -27,7 +27,9 @@
 #include "Util.h"
 
 #include <map>
+#include <memory>
 #include <set>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -553,6 +555,21 @@ typedef std::vector<bool> EnchantCustomAttribute;
 
 typedef std::vector<SpellInfo*> SpellInfoMap;
 
+/// The spells that differ between the data sources and the store in use
+struct SpellStoreUpdate
+{
+    SpellStoreUpdate();
+    SpellStoreUpdate(SpellStoreUpdate&&) noexcept;
+    ~SpellStoreUpdate();
+
+    std::string Error;                                      // set when the data can not be used, ignore the rest then
+    std::vector<std::unique_ptr<SpellInfo>> Loaded;         // finished objects of all changed and added spells
+    std::unordered_set<uint32> Changed;
+    std::unordered_set<uint32> Added;
+    std::unordered_set<uint32> Relinked;                    // the auras tied to them in spell_linked_spell differ
+    std::vector<uint32> Missing;                            // still in use but no longer in Spell.dbc or spell_dbc
+};
+
 typedef std::unordered_map<int32, std::vector<int32>> SpellLinkedMap;
 
 bool IsPrimaryProfessionSkill(uint32 skill);
@@ -586,6 +603,7 @@ class TC_GAME_API SpellMgr
         // Spell difficulty
         uint32 GetSpellDifficultyId(uint32 spellId) const;
         void SetSpellDifficultyId(uint32 spellId, uint32 id);
+        void ClearSpellDifficultyIds() { mSpellDifficultySearcherMap.clear(); }
         uint32 GetSpellIdForDifficulty(uint32 spellId, WorldObject const* caster) const;
         SpellInfo const* GetSpellForDifficultyFromSpell(SpellInfo const* spell, WorldObject const* caster) const;
 
@@ -703,7 +721,29 @@ class TC_GAME_API SpellMgr
         void LoadSpellInfoDiminishing();
         void LoadSpellInfoImmunities();
 
+        /// Repeats the edits the server makes to records of other DBC stores. Needed after a store was read again.
+        void ApplyDbcCorrections();
+
+        // Spell reload, expects the world thread with idle map workers
+
+        /// Builds a second store from the current DBC and database content. The one in use does not change.
+        SpellStoreUpdate PrepareSpellStoreUpdate();
+        /// Overwrites the changed spells in place and adds the new ones. No aura or cast of a changed spell may be left.
+        void ApplySpellStoreUpdate(SpellStoreUpdate& update);
+        /// Loads everything that refers to spells again, except conditions.
+        void ReloadSpellData();
+
     private:
+        void ReadSpellPetAuras(SpellPetAuraMap& petAuras) const;
+        void ReplaceSpellPetAuras(SpellPetAuraMap&& petAuras);
+        void ReadSpellLinked(SpellLinkedMap& links) const;
+
+        static std::string FindInvalidSpellEntry();
+        std::string FindSpellChainLoop() const;
+        void LoadSpellInfos();
+        void CollectSpellDifferences(SpellInfoMap const& loadedSpells, SpellStoreUpdate& update) const;
+        void CollectRelinkedSpells(SpellLinkedMap const& loadedLinks, SpellStoreUpdate& update) const;
+
         SpellDifficultySearcherMap mSpellDifficultySearcherMap;
         SpellChainMap              mSpellChains;
         SpellsRequiringSpellMap    mSpellsReqSpell;
@@ -719,6 +759,7 @@ class TC_GAME_API SpellMgr
         SpellBonusMap              mSpellBonusMap;
         SpellThreatMap             mSpellThreatMap;
         SpellPetAuraMap            mSpellPetAuraMap;
+        SpellPetAuraMap            mRetiredSpellPetAuraMap;       // emptied, Player::m_petAuras may still point to them
         SpellLinkedMap             mSpellLinkedMap;
         SpellEnchantProcEventMap   mSpellEnchantProcEventMap;
         EnchantCustomAttribute     mEnchantCustomAttr;

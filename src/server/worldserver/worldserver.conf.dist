@@ -14,6 +14,7 @@
 #    CRYPTOGRAPHY
 #    UPDATE SETTINGS
 #    HOTSWAP SETTINGS
+#    LIVE RELOAD SETTINGS
 #    WARDEN SETTINGS
 #    PLAYER INTERACTION
 #    CREATURE SETTINGS
@@ -1506,6 +1507,59 @@ HotSwap.EnablePrefixCorrection = 1
 #                     "Debug" - Debug builds only
 
 HotSwap.ReCompilerBuildType = ""
+
+#
+###################################################################################################
+
+###################################################################################################
+# LIVE RELOAD SETTINGS
+#
+#    LiveReload.Enable
+#        Description: Applies edits of world tables and DBC files while the server runs.
+#                     Meant for development, a reload stops the world for a moment.
+#                     All settings of this section are read at startup only.
+#                     See the command .livereload
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+LiveReload.Enable = 0
+
+#
+#    LiveReload.Database
+#    LiveReload.Items
+#    LiveReload.Templates
+#    LiveReload.Dbc
+#    LiveReload.Spells
+#        Description: Switch off one kind of reload, for example to find the cause of a problem.
+#                     Database:  loot, vendors, trainers, gossip, texts, SmartAI, conditions...
+#                     Items:     item_template, worn items are applied again
+#                     Templates: creature_template, gameobject_template, quest_template
+#                     Dbc:       .dbc files in the data directory
+#                     Spells:    Spell.dbc and everything else that changes spells. Casts and
+#                                auras of changed spells are removed.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled)
+
+LiveReload.Database = 1
+LiveReload.Items = 1
+LiveReload.Templates = 1
+LiveReload.Dbc = 1
+LiveReload.Spells = 1
+
+#
+#    LiveReload.Interval
+#        Description: Time (in milliseconds) between two checks for changes. At least 250.
+#        Default:     1000
+
+LiveReload.Interval = 1000
+
+#
+#    LiveReload.IgnoreTables
+#        Description: World tables that are never reloaded, separated by spaces.
+#        Example:     "smart_scripts waypoint_data"
+#        Default:     ""
+
+LiveReload.IgnoreTables = ""
 
 #
 ###################################################################################################

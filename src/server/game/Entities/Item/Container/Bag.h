@@ -32,6 +32,11 @@ class TC_GAME_API Bag : public Item
         void AddToWorld() override;
         void RemoveFromWorld() override;
 
+        /// Also takes over the number of slots, but keeps slots that hold an item.
+        bool SyncWithTemplate() override;
+        /// Number of slots up to and including the last one that holds an item.
+        uint32 GetOccupiedSize() const;
+
         bool Create(ObjectGuid::LowType guidlow, uint32 itemid, Player const* owner) override;
 
         void StoreItem(uint8 slot, Item* pItem, bool update);

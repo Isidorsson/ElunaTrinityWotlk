@@ -22,6 +22,7 @@
 #include "WaypointDefines.h"
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 class TC_GAME_API WaypointMgr
 {
@@ -31,14 +32,18 @@ class TC_GAME_API WaypointMgr
         // Attempts to reload a single path from database
         void ReloadPath(uint32 id);
 
-        // Loads all paths from database, should only run on startup
-        void Load();
+        // Loads all paths from database and returns the ids of new and changed ones. Can run again: creatures
+        // keep pointers to paths, so a path stays at its address and one without rows keeps its old nodes
+        std::unordered_set<uint32> Load();
 
         // Returns the path from a given id
         WaypointPath const* GetPath(uint32 id) const;
 
     private:
         WaypointMgr() { }
+
+        // Returns false when the path already has these nodes
+        bool SetNodes(uint32 id, std::vector<WaypointNode>&& nodes);
 
         std::unordered_map<uint32, WaypointPath> _waypointStore;
 };

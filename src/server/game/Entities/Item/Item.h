@@ -75,6 +75,13 @@ class TC_GAME_API Item : public Object
 
         ItemTemplate const* GetTemplate() const;
 
+        void AddToWorld() override;
+        /// Updates the values an item copied from its template, after the template was changed.
+        /// The effects of the item must not be applied to a player. Returns true if a saved value changed.
+        virtual bool SyncWithTemplate();
+        /// Checks again if the gems match the sockets. The same rules as for SyncWithTemplate apply.
+        bool UpdateSocketBonus();
+
         ObjectGuid GetOwnerGUID()    const { return GetGuidValue(ITEM_FIELD_OWNER); }
         void SetOwnerGUID(ObjectGuid guid) { SetGuidValue(ITEM_FIELD_OWNER, guid); }
         ObjectGuid GetContainedIn()    const { return GetGuidValue(ITEM_FIELD_CONTAINED); }
@@ -119,7 +126,7 @@ class TC_GAME_API Item : public Object
         bool IsNotEmptyBag() const;
         bool IsBroken() const { return GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0 && GetUInt32Value(ITEM_FIELD_DURABILITY) == 0; }
         void SetDurability(uint32 durability) { SetUInt32Value(ITEM_FIELD_DURABILITY, durability); }
-        void SetMaxDurability(uint32 maxDurability) { SetUInt32Value(ITEM_FIELD_MAXDURABILITY, maxDurability); }
+        void SetMaxDurability(uint32 maxDurability);
         bool CanBeTraded(bool mail = false, bool trade = false) const;
         void SetInTrade(bool b = true) { mb_in_trade = b; }
         bool IsInTrade() const { return mb_in_trade; }
@@ -138,6 +145,7 @@ class TC_GAME_API Item : public Object
         uint32 GetMaxStackCount() const { return GetTemplate()->GetMaxStackSize(); }
         uint8 GetGemCountWithID(uint32 GemID) const;
         uint8 GetGemCountWithLimitCategory(uint32 limitCategory) const;
+        bool HasGemOf(std::unordered_set<uint32> const& gemEntries) const;
         InventoryResult CanBeMergedPartlyWith(ItemTemplate const* proto) const;
 
         uint8 GetSlot() const {return m_slot;}

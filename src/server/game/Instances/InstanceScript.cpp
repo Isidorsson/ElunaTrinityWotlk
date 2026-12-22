@@ -48,12 +48,14 @@ BossBoundaryData::~BossBoundaryData()
 InstanceScript::InstanceScript(InstanceMap* map) : instance(map), completedEncounters(0), _instanceSpawnGroups(sObjectMgr->GetSpawnGroupsForInstance(map->GetId()))
 {
 #ifdef TRINITY_API_USE_DYNAMIC_LINKING
-    uint32 scriptId = sObjectMgr->GetInstanceTemplate(map->GetId())->ScriptId;
-    auto const scriptname = sObjectMgr->GetScriptName(scriptId);
-    ASSERT(!scriptname.empty());
-   // Acquire a strong reference from the script module
-   // to keep it loaded until this object is destroyed.
-    module_reference = sScriptMgr->AcquireModuleReferenceOfScriptName(scriptname);
+    // Eluna creates instance data for maps without a C++ script too, those have no module to keep loaded
+    InstanceTemplate const* instanceTemplate = sObjectMgr->GetInstanceTemplate(map->GetId());
+    if (instanceTemplate && instanceTemplate->ScriptId)
+    {
+        // Acquire a strong reference from the script module
+        // to keep it loaded until this object is destroyed.
+        module_reference = sScriptMgr->AcquireModuleReferenceOfScriptName(sObjectMgr->GetScriptName(instanceTemplate->ScriptId));
+    }
 #endif // #ifndef TRINITY_API_USE_DYNAMIC_LINKING
 }
 

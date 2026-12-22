@@ -2338,6 +2338,17 @@ void AchievementGlobalMgr::LoadAchievementCriteriaList()
 {
     uint32 oldMSTime = getMSTime();
 
+    // need for reload case
+    _achievementCriteriaListByAchievement.clear();
+    for (AchievementCriteriaEntryList& list : _achievementCriteriasByType)
+        list.clear();
+    for (AchievementCriteriaListByMiscValue& list : _achievementCriteriasByMiscalue)
+        list.clear();
+    for (AchievementCriteriaEntryList& list : _achievementCriteriasByTimedType)
+        list.clear();
+    for (AchievementCriteriaListByCondition& list : _achievementCriteriasByCondition)
+        list.clear();
+
     if (sAchievementCriteriaStore.GetNumRows() == 0)
     {
         TC_LOG_INFO("server.loading", ">> Loaded 0 achievement criteria.");
@@ -2348,7 +2359,7 @@ void AchievementGlobalMgr::LoadAchievementCriteriaList()
     for (uint32 entryId = 0; entryId < sAchievementCriteriaStore.GetNumRows(); ++entryId)
     {
         AchievementCriteriaEntry const* criteria = sAchievementCriteriaStore.LookupEntry(entryId);
-        if (!criteria)
+        if (!criteria || sAchievementCriteriaStore.IsRemoved(entryId))
             continue;
 
         if (!sAchievementStore.LookupEntry(criteria->AchievementID))
@@ -2370,7 +2381,7 @@ void AchievementGlobalMgr::LoadAchievementCriteriaList()
             {
                 WorldMapOverlayEntry const* worldOverlayEntry = sWorldMapOverlayStore.LookupEntry(criteria->Asset.WorldMapOverlayID);
                 if (!worldOverlayEntry)
-                    break;
+                    continue;
 
                 for (uint8 j = 0; j < MAX_WORLD_MAP_OVERLAY_AREA_IDX; ++j)
                 {
@@ -2419,6 +2430,8 @@ void AchievementGlobalMgr::LoadAchievementReferenceList()
 {
     uint32 oldMSTime = getMSTime();
 
+    _achievementListByReferencedId.clear();                // need for reload case
+
     if (sAchievementStore.GetNumRows() == 0)
     {
         TC_LOG_INFO("server.loading", ">> Loaded 0 achievement references.");
@@ -2430,7 +2443,7 @@ void AchievementGlobalMgr::LoadAchievementReferenceList()
     for (uint32 entryId = 0; entryId < sAchievementStore.GetNumRows(); ++entryId)
     {
         AchievementEntry const* achievement = sAchievementStore.LookupEntry(entryId);
-        if (!achievement || !achievement->SharesCriteria)
+        if (!achievement || !achievement->SharesCriteria || sAchievementStore.IsRemoved(entryId))
             continue;
 
         _achievementListByReferencedId[achievement->SharesCriteria].push_back(achievement);
@@ -2588,7 +2601,7 @@ void AchievementGlobalMgr::LoadCompletedAchievements()
     for (uint32 i = 0; i < sAchievementStore.GetNumRows(); ++i)
         if (AchievementEntry const* achievement = sAchievementStore.LookupEntry(i))
             if (achievement->Flags & (ACHIEVEMENT_FLAG_REALM_FIRST_REACH | ACHIEVEMENT_FLAG_REALM_FIRST_KILL))
-                _allCompletedAchievements[achievement->ID] = SystemTimePoint::min();
+                _allCompletedAchievements.try_emplace(achievement->ID, SystemTimePoint::min());
 
     QueryResult result = CharacterDatabase.Query("SELECT achievement FROM character_achievement GROUP BY achievement");
 
@@ -2616,7 +2629,12 @@ void AchievementGlobalMgr::LoadCompletedAchievements()
             continue;
         }
         else if (achievement->Flags & (ACHIEVEMENT_FLAG_REALM_FIRST_REACH | ACHIEVEMENT_FLAG_REALM_FIRST_KILL))
-            _allCompletedAchievements[achievementId] = SystemTimePoint::max();
+        {
+            // need for reload case: one that was completed since startup keeps its time
+            SystemTimePoint& completionTime = _allCompletedAchievements[achievementId];
+            if (completionTime == SystemTimePoint::min())
+                completionTime = SystemTimePoint::max();
+        }
     }
     while (result->NextRow());
 

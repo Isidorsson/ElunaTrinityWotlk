@@ -924,6 +924,11 @@ void GameObject::Update(uint32 diff)
     }
 }
 
+void GameObject::UpdateTemplateAddon()
+{
+    m_goTemplateAddon = sObjectMgr->GetGameObjectTemplateAddon(GetEntry());
+}
+
 GameObjectOverride const* GameObject::GetGameObjectOverride() const
 {
     if (m_spawnId)

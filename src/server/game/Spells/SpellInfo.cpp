@@ -31,6 +31,9 @@
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "Vehicle.h"
+#include <algorithm>
+#include <bit>
+#include <string_view>
 
 uint32 GetTargetFlagMask(SpellTargetObjectTypes objType)
 {
@@ -221,6 +224,8 @@ struct SpellEffectInfo::ImmunityInfo
     ImmunityInfo(ImmunityInfo&&) noexcept = delete;
     ImmunityInfo& operator=(ImmunityInfo const&) = delete;
     ImmunityInfo& operator=(ImmunityInfo&&) noexcept = delete;
+
+    bool operator==(ImmunityInfo const& other) const;
 
     uint32 SchoolImmuneMask = 0;
     uint32 ApplyHarmfulAuraImmuneMask = 0;
@@ -3992,4 +3997,264 @@ void SpellInfo::_UnloadImplicitTargetConditionLists()
 
         delete cur;
     }
+}
+
+namespace
+{
+    // the same bits, so that a NaN in a damaged file does not count as changed forever
+    bool IsSameFloat(float left, float right)
+    {
+        return std::bit_cast<uint32>(left) == std::bit_cast<uint32>(right);
+    }
+
+    template <std::size_t N>
+    bool HaveSameTexts(std::array<char const*, N> const& left, std::array<char const*, N> const& right)
+    {
+        return std::ranges::equal(left, right, [](char const* leftText, char const* rightText)
+        {
+            return std::string_view(leftText ? leftText : "") == std::string_view(rightText ? rightText : "");
+        });
+    }
+}
+
+// A data member that is missing in one of the following functions keeps its old value after a spell reload.
+// The lists follow the order of declaration.
+
+bool SpellEffectInfo::ImmunityInfo::operator==(ImmunityInfo const& other) const
+{
+    return SchoolImmuneMask == other.SchoolImmuneMask
+        && ApplyHarmfulAuraImmuneMask == other.ApplyHarmfulAuraImmuneMask
+        && MechanicImmuneMask == other.MechanicImmuneMask
+        && DispelImmune == other.DispelImmune
+        && DamageSchoolMask == other.DamageSchoolMask
+        && RemoveEffectsWithMechanic == other.RemoveEffectsWithMechanic
+        && AuraTypeImmune == other.AuraTypeImmune
+        && SpellEffectImmune == other.SpellEffectImmune;
+}
+
+bool SpellEffectInfo::HasSameData(SpellEffectInfo const& other) const
+{
+    if (!_immunityInfo != !other._immunityInfo || (_immunityInfo && *_immunityInfo != *other._immunityInfo))
+        return false;
+
+    return EffectIndex == other.EffectIndex
+        && Effect == other.Effect
+        && ApplyAuraName == other.ApplyAuraName
+        && ApplyAuraPeriod == other.ApplyAuraPeriod
+        && DieSides == other.DieSides
+        && IsSameFloat(RealPointsPerLevel, other.RealPointsPerLevel)
+        && BasePoints == other.BasePoints
+        && IsSameFloat(PointsPerComboPoint, other.PointsPerComboPoint)
+        && IsSameFloat(Amplitude, other.Amplitude)
+        && IsSameFloat(ChainAmplitude, other.ChainAmplitude)
+        && IsSameFloat(BonusCoefficient, other.BonusCoefficient)
+        && MiscValue == other.MiscValue
+        && MiscValueB == other.MiscValueB
+        && Mechanic == other.Mechanic
+        && TargetA.GetTarget() == other.TargetA.GetTarget()
+        && TargetB.GetTarget() == other.TargetB.GetTarget()
+        && RadiusEntry == other.RadiusEntry
+        && ChainTargets == other.ChainTargets
+        && ItemType == other.ItemType
+        && TriggerSpell == other.TriggerSpell
+        && SpellClassMask == other.SpellClassMask;
+}
+
+void SpellEffectInfo::AdoptFrom(SpellEffectInfo& other)
+{
+    EffectIndex = other.EffectIndex;
+    Effect = other.Effect;
+    ApplyAuraName = other.ApplyAuraName;
+    ApplyAuraPeriod = other.ApplyAuraPeriod;
+    DieSides = other.DieSides;
+    RealPointsPerLevel = other.RealPointsPerLevel;
+    BasePoints = other.BasePoints;
+    PointsPerComboPoint = other.PointsPerComboPoint;
+    Amplitude = other.Amplitude;
+    ChainAmplitude = other.ChainAmplitude;
+    BonusCoefficient = other.BonusCoefficient;
+    MiscValue = other.MiscValue;
+    MiscValueB = other.MiscValueB;
+    Mechanic = other.Mechanic;
+    TargetA = other.TargetA;
+    TargetB = other.TargetB;
+    RadiusEntry = other.RadiusEntry;
+    ChainTargets = other.ChainTargets;
+    ItemType = other.ItemType;
+    TriggerSpell = other.TriggerSpell;
+    SpellClassMask = other.SpellClassMask;
+    _immunityInfo = std::move(other._immunityInfo);
+}
+
+bool SpellInfo::HasSameData(SpellInfo const& other) const
+{
+    for (std::size_t i = 0; i < _effects.size(); ++i)
+        if (!_effects[i].HasSameData(other._effects[i]))
+            return false;
+
+    return Id == other.Id
+        && CategoryEntry == other.CategoryEntry
+        && Dispel == other.Dispel
+        && Mechanic == other.Mechanic
+        && Attributes == other.Attributes
+        && AttributesEx == other.AttributesEx
+        && AttributesEx2 == other.AttributesEx2
+        && AttributesEx3 == other.AttributesEx3
+        && AttributesEx4 == other.AttributesEx4
+        && AttributesEx5 == other.AttributesEx5
+        && AttributesEx6 == other.AttributesEx6
+        && AttributesEx7 == other.AttributesEx7
+        && AttributesCu == other.AttributesCu
+        && Stances == other.Stances
+        && StancesNot == other.StancesNot
+        && Targets == other.Targets
+        && TargetCreatureType == other.TargetCreatureType
+        && RequiresSpellFocus == other.RequiresSpellFocus
+        && FacingCasterFlags == other.FacingCasterFlags
+        && CasterAuraState == other.CasterAuraState
+        && TargetAuraState == other.TargetAuraState
+        && ExcludeCasterAuraState == other.ExcludeCasterAuraState
+        && ExcludeTargetAuraState == other.ExcludeTargetAuraState
+        && CasterAuraSpell == other.CasterAuraSpell
+        && TargetAuraSpell == other.TargetAuraSpell
+        && ExcludeCasterAuraSpell == other.ExcludeCasterAuraSpell
+        && ExcludeTargetAuraSpell == other.ExcludeTargetAuraSpell
+        && CastTimeEntry == other.CastTimeEntry
+        && RecoveryTime == other.RecoveryTime
+        && CategoryRecoveryTime == other.CategoryRecoveryTime
+        && StartRecoveryCategory == other.StartRecoveryCategory
+        && StartRecoveryTime == other.StartRecoveryTime
+        && InterruptFlags == other.InterruptFlags
+        && AuraInterruptFlags == other.AuraInterruptFlags
+        && ChannelInterruptFlags == other.ChannelInterruptFlags
+        && ProcFlags == other.ProcFlags
+        && ProcChance == other.ProcChance
+        && ProcCharges == other.ProcCharges
+        && MaxLevel == other.MaxLevel
+        && BaseLevel == other.BaseLevel
+        && SpellLevel == other.SpellLevel
+        && DurationEntry == other.DurationEntry
+        && PowerType == other.PowerType
+        && ManaCost == other.ManaCost
+        && ManaCostPerlevel == other.ManaCostPerlevel
+        && ManaPerSecond == other.ManaPerSecond
+        && ManaPerSecondPerLevel == other.ManaPerSecondPerLevel
+        && ManaCostPercentage == other.ManaCostPercentage
+        && RuneCostID == other.RuneCostID
+        && RangeEntry == other.RangeEntry
+        && IsSameFloat(Speed, other.Speed)
+        && StackAmount == other.StackAmount
+        && Totem == other.Totem
+        && Reagent == other.Reagent
+        && ReagentCount == other.ReagentCount
+        && EquippedItemClass == other.EquippedItemClass
+        && EquippedItemSubClassMask == other.EquippedItemSubClassMask
+        && EquippedItemInventoryTypeMask == other.EquippedItemInventoryTypeMask
+        && TotemCategory == other.TotemCategory
+        && SpellVisual == other.SpellVisual
+        && SpellIconID == other.SpellIconID
+        && ActiveIconID == other.ActiveIconID
+        && Priority == other.Priority
+        && HaveSameTexts(SpellName, other.SpellName)
+        && HaveSameTexts(Rank, other.Rank)
+        && MaxTargetLevel == other.MaxTargetLevel
+        && MaxAffectedTargets == other.MaxAffectedTargets
+        && SpellFamilyName == other.SpellFamilyName
+        && SpellFamilyFlags == other.SpellFamilyFlags
+        && DmgClass == other.DmgClass
+        && PreventionType == other.PreventionType
+        && RequiredAreasID == other.RequiredAreasID
+        && SchoolMask == other.SchoolMask
+        && ExplicitTargetMask == other.ExplicitTargetMask
+        && _spellSpecific == other._spellSpecific
+        && _auraState == other._auraState
+        && _diminishInfoNonTriggered == other._diminishInfoNonTriggered
+        && _diminishInfoTriggered == other._diminishInfoTriggered
+        && _allowedMechanicMask == other._allowedMechanicMask;
+}
+
+void SpellInfo::AdoptFrom(SpellInfo& other)
+{
+    Id = other.Id;
+    CategoryEntry = other.CategoryEntry;
+    Dispel = other.Dispel;
+    Mechanic = other.Mechanic;
+    Attributes = other.Attributes;
+    AttributesEx = other.AttributesEx;
+    AttributesEx2 = other.AttributesEx2;
+    AttributesEx3 = other.AttributesEx3;
+    AttributesEx4 = other.AttributesEx4;
+    AttributesEx5 = other.AttributesEx5;
+    AttributesEx6 = other.AttributesEx6;
+    AttributesEx7 = other.AttributesEx7;
+    AttributesCu = other.AttributesCu;
+    Stances = other.Stances;
+    StancesNot = other.StancesNot;
+    Targets = other.Targets;
+    TargetCreatureType = other.TargetCreatureType;
+    RequiresSpellFocus = other.RequiresSpellFocus;
+    FacingCasterFlags = other.FacingCasterFlags;
+    CasterAuraState = other.CasterAuraState;
+    TargetAuraState = other.TargetAuraState;
+    ExcludeCasterAuraState = other.ExcludeCasterAuraState;
+    ExcludeTargetAuraState = other.ExcludeTargetAuraState;
+    CasterAuraSpell = other.CasterAuraSpell;
+    TargetAuraSpell = other.TargetAuraSpell;
+    ExcludeCasterAuraSpell = other.ExcludeCasterAuraSpell;
+    ExcludeTargetAuraSpell = other.ExcludeTargetAuraSpell;
+    CastTimeEntry = other.CastTimeEntry;
+    RecoveryTime = other.RecoveryTime;
+    CategoryRecoveryTime = other.CategoryRecoveryTime;
+    StartRecoveryCategory = other.StartRecoveryCategory;
+    StartRecoveryTime = other.StartRecoveryTime;
+    InterruptFlags = other.InterruptFlags;
+    AuraInterruptFlags = other.AuraInterruptFlags;
+    ChannelInterruptFlags = other.ChannelInterruptFlags;
+    ProcFlags = other.ProcFlags;
+    ProcChance = other.ProcChance;
+    ProcCharges = other.ProcCharges;
+    MaxLevel = other.MaxLevel;
+    BaseLevel = other.BaseLevel;
+    SpellLevel = other.SpellLevel;
+    DurationEntry = other.DurationEntry;
+    PowerType = other.PowerType;
+    ManaCost = other.ManaCost;
+    ManaCostPerlevel = other.ManaCostPerlevel;
+    ManaPerSecond = other.ManaPerSecond;
+    ManaPerSecondPerLevel = other.ManaPerSecondPerLevel;
+    ManaCostPercentage = other.ManaCostPercentage;
+    RuneCostID = other.RuneCostID;
+    RangeEntry = other.RangeEntry;
+    Speed = other.Speed;
+    StackAmount = other.StackAmount;
+    Totem = other.Totem;
+    Reagent = other.Reagent;
+    ReagentCount = other.ReagentCount;
+    EquippedItemClass = other.EquippedItemClass;
+    EquippedItemSubClassMask = other.EquippedItemSubClassMask;
+    EquippedItemInventoryTypeMask = other.EquippedItemInventoryTypeMask;
+    TotemCategory = other.TotemCategory;
+    SpellVisual = other.SpellVisual;
+    SpellIconID = other.SpellIconID;
+    ActiveIconID = other.ActiveIconID;
+    Priority = other.Priority;
+    SpellName = other.SpellName;
+    Rank = other.Rank;
+    MaxTargetLevel = other.MaxTargetLevel;
+    MaxAffectedTargets = other.MaxAffectedTargets;
+    SpellFamilyName = other.SpellFamilyName;
+    SpellFamilyFlags = other.SpellFamilyFlags;
+    DmgClass = other.DmgClass;
+    PreventionType = other.PreventionType;
+    RequiredAreasID = other.RequiredAreasID;
+    SchoolMask = other.SchoolMask;
+    for (std::size_t i = 0; i < _effects.size(); ++i)
+        _effects[i].AdoptFrom(other._effects[i]);
+
+    ExplicitTargetMask = other.ExplicitTargetMask;
+    _spellSpecific = other._spellSpecific;
+    _auraState = other._auraState;
+    _diminishInfoNonTriggered = other._diminishInfoNonTriggered;
+    _diminishInfoTriggered = other._diminishInfoTriggered;
+    _allowedMechanicMask = other._allowedMechanicMask;
 }

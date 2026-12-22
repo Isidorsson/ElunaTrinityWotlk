@@ -270,6 +270,10 @@ private:
     };
     static std::array<StaticData, TOTAL_SPELL_EFFECTS> _data;
 
+    // spell reload, see SpellInfo
+    bool HasSameData(SpellEffectInfo const& other) const;
+    void AdoptFrom(SpellEffectInfo& other);
+
     std::unique_ptr<ImmunityInfo> _immunityInfo;
 };
 
@@ -279,6 +283,8 @@ struct TC_GAME_API SpellDiminishInfo
     DiminishingReturnsType DiminishReturnType = DRTYPE_NONE;
     DiminishingLevels DiminishMaxLevel = DIMINISHING_LEVEL_IMMUNE;
     int32 DiminishDurationLimit = 0;
+
+    bool operator==(SpellDiminishInfo const&) const = default;
 };
 
 class TC_GAME_API SpellInfo
@@ -511,6 +517,11 @@ class TC_GAME_API SpellInfo
 
         // unloading helpers
         void _UnloadImplicitTargetConditionLists();
+
+        // Spell reload: both work on finished objects of the same spell and leave out what is loaded
+        // into the live object afterwards, ChainEntry and ImplicitTargetConditions.
+        bool HasSameData(SpellInfo const& other) const;
+        void AdoptFrom(SpellInfo& other);
 
         SpellSpecificType _spellSpecific;
         AuraStateType _auraState;

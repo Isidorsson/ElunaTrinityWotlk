@@ -38,6 +38,7 @@ ScriptReloadMgr* ScriptReloadMgr::instance()
 #else
 
 #include "BuiltInConfig.h"
+#include "Chat.h"
 #include "Config.h"
 #include "GitRevision.h"
 #include "CryptoHash.h"
@@ -54,10 +55,12 @@ ScriptReloadMgr* ScriptReloadMgr::instance()
 #include <boost/system/system_error.hpp>
 #include <efsw/efsw.hpp>
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <future>
 #include <memory>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -115,6 +118,57 @@ static fs::path GetDirectoryOfExecutable()
         return path.parent_path();
     else
         return fs::canonical(fs::absolute(path)).parent_path();
+}
+
+/// Returns the time at which the newest binary of the running server was linked
+static std::time_t GetServerBuildTime()
+{
+    std::time_t newest = 0;
+    boost::system::error_code error;
+    for (fs::directory_iterator itr(GetDirectoryOfExecutable(), error), end; !error && itr != end; itr.increment(error))
+    {
+        fs::path const extension = itr->path().extension();
+        if (extension != ".exe" && extension != std::string(".") + GetSharedLibraryExtension())
+            continue;
+
+        boost::system::error_code timeError;
+        std::time_t const time = fs::last_write_time(itr->path(), timeError);
+        if (!timeError)
+            newest = std::max(newest, time);
+    }
+
+    return newest;
+}
+
+/// Finds a header of the core that was edited after the running server was built.
+/// A script module compiled against it would use class layouts the server doesn't have.
+static Optional<fs::path> FindCoreHeaderNewerThanServer()
+{
+    std::time_t const buildTime = GetServerBuildTime();
+    fs::path const source = fs::path(BuiltInConfig::GetSourceDirectory()) / "src";
+    for (char const* folder : { "common", "server/database", "server/shared", "server/game" })
+    {
+        boost::system::error_code error;
+        for (fs::recursive_directory_iterator itr(source / folder, error), end; !error && itr != end; itr.increment(error))
+        {
+            // the build leaves these out, see CMakeLists.txt of the game project
+            static constexpr std::array<std::string_view, 4> unusedFolders = { "Mangos", "CMangos", "VMangos", "AzerothCore" };
+            if (itr->path().parent_path().filename() == "methods" && std::ranges::find(unusedFolders, itr->path().filename().string()) != unusedFolders.end())
+            {
+                itr.disable_recursion_pending();
+                continue;
+            }
+
+            if (itr->path().extension() != ".h")
+                continue;
+
+            boost::system::error_code timeError;
+            if (fs::last_write_time(itr->path(), timeError) > buildTime && !timeError)
+                return itr->path();
+        }
+    }
+
+    return {};
 }
 
 class SharedLibraryUnloader
@@ -1065,6 +1119,16 @@ private:
                     "automatic script rebuild, please detach it!");
             }
 
+            return;
+        }
+
+        if (Optional<fs::path> const header = FindCoreHeaderNewerThanServer())
+        {
+            std::string const message = "Scripts are not rebuilt: " + header->filename().generic_string()
+                + " was changed after the running server was built. Rebuild and restart the server.";
+            TC_LOG_ERROR("scripts.hotswap", "{}", message);
+            ChatHandler(nullptr).SendGlobalGMSysMessage(message.c_str());
+            _sources_changed.clear();
             return;
         }
 

@@ -21,6 +21,7 @@
 #include "Define.h"
 #include "Hash.h"
 #include <array>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -312,6 +313,9 @@ class TC_GAME_API ConditionMgr
 
         bool IsSpellUsedInSpellClickConditions(uint32 spellId) const;
 
+        /// References that are used, but have no valid row.
+        std::set<uint32> const& GetMissingReferences() const { return MissingReferences; }
+
         struct ConditionTypeInfo
         {
             char const* Name;
@@ -336,9 +340,11 @@ class TC_GAME_API ConditionMgr
 
         void Clean(); // free up resources
         std::vector<Condition*> AllocatedMemoryStore; // some garbage collection :)
+        std::vector<Condition*> RetiredConditions;    // replaced by a reload, LootItem::conditions may still point to them
 
         ConditionEntriesByTypeArray     ConditionStore;
         ConditionReferenceContainer     ConditionReferenceStore;
+        std::set<uint32>                MissingReferences;
         ConditionEntriesByCreatureIdMap VehicleSpellConditionStore;
         ConditionEntriesByCreatureIdMap SpellClickEventConditionStore;
         ConditionEntriesByCreatureIdMap NpcVendorConditionContainerStore;

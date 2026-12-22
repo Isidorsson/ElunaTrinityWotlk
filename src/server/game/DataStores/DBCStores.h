@@ -23,6 +23,7 @@
 #include "SharedDefines.h"
 #include <list>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -198,6 +199,8 @@ TC_GAME_API extern TaxiMask                                  sAllianceTaxiNodesM
 TC_GAME_API extern TaxiMask                                  sDeathKnightTaxiNodesMask;
 TC_GAME_API extern TaxiPathSetBySource                       sTaxiPathSetBySource;
 TC_GAME_API extern TaxiPathNodesByPath                       sTaxiPathNodesByPath;
+/// Eluna numbers the nodes of a scripted path from 500 on, those of the file start with 0
+TC_GAME_API bool IsScriptedTaxiPath(TaxiPathNodeList const& nodes);
 TC_GAME_API extern DBCStorage <TransportAnimationEntry>      sTransportAnimationStore;
 TC_GAME_API extern DBCStorage <TransportRotationEntry>       sTransportRotationStore;
 TC_GAME_API extern DBCStorage <TeamContributionPointsEntry>  sTeamContributionPointsStore;
@@ -209,6 +212,28 @@ TC_GAME_API extern DBCStorage <WMOAreaTableEntry>            sWMOAreaTableStore;
 TC_GAME_API extern DBCStorage <WorldMapOverlayEntry>         sWorldMapOverlayStore;
 TC_GAME_API extern DBCStorage <WorldSafeLocsEntry>           sWorldSafeLocsStore;
 
+/// A file the server loads and the store that holds its records
+struct DBCFileInfo
+{
+    char const* Name;
+    DBCStorageBase* Store;
+    uint32 RequiredId = 0;                                  // only the files of client 3.3.5a have this record
+    bool IsEditedByServer = false;                          // the server corrects some records after loading them
+    char const* OverlayTable = nullptr;                     // world table with additional records
+    char const* OverlayFormat = nullptr;
+    char const* OverlayIndex = nullptr;
+};
+
 TC_GAME_API void LoadDBCStores(const std::string& dataPath);
+
+TC_GAME_API std::vector<DBCFileInfo> const& GetDBCFiles();
+/// Reads a file, its translations and its overlay table into target, a store without records
+TC_GAME_API bool LoadDBCFile(DBCFileInfo const& file, DBCStorageBase& target, std::string const& dataPath, std::string& error);
+/// Takes the changed records of a freshly read store into the one in use
+TC_GAME_API void MergeDBCFile(DBCFileInfo const& file, DBCStorageBase const& fresh, DBCStorageChanges const& changes);
+/// Refills the lookup tables of this file and applies the corrections that belong to it
+TC_GAME_API void RebuildDBCContainers(std::set<std::string> const& changedFiles);
+/// Language -1 stands for all languages
+TC_GAME_API bool IsValidNamePattern(char const* pattern, int32 language);
 
 #endif

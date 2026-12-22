@@ -1132,8 +1132,8 @@ void ScriptMgr::Unload()
 {
     sScriptRegistryCompositum->Unload();
 
-    delete[] SpellSummary;
-    delete[] UnitAI::AISpellInfo;
+    delete[] std::exchange(SpellSummary, nullptr);
+    delete[] std::exchange(UnitAI::AISpellInfo, nullptr);
 }
 
 void ScriptMgr::LoadDatabase()
@@ -1145,14 +1145,14 @@ void ScriptMgr::FillSpellSummary()
 {
     UnitAI::FillAISpellInfo();
 
-    SpellSummary = new TSpellSummary[sSpellMgr->GetSpellInfoStoreSize()];
+    TSpellSummary* summary = new TSpellSummary[sSpellMgr->GetSpellInfoStoreSize()];
 
     SpellInfo const* pTempSpell;
 
     for (uint32 i = 0; i < sSpellMgr->GetSpellInfoStoreSize(); ++i)
     {
-        SpellSummary[i].Effects = 0;
-        SpellSummary[i].Targets = 0;
+        summary[i].Effects = 0;
+        summary[i].Targets = 0;
 
         pTempSpell = sSpellMgr->GetSpellInfo(i);
         // This spell doesn't exist.
@@ -1163,19 +1163,19 @@ void ScriptMgr::FillSpellSummary()
         {
             // Spell targets self.
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_CASTER)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_SELF-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_SELF-1);
 
             // Spell targets a single enemy.
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_TARGET_ENEMY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_DEST_TARGET_ENEMY)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_SINGLE_ENEMY-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_SINGLE_ENEMY-1);
 
             // Spell targets AoE at enemy.
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_SRC_AREA_ENEMY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_DEST_AREA_ENEMY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_SRC_CASTER ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_DEST_DYNOBJ_ENEMY)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_AOE_ENEMY-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_AOE_ENEMY-1);
 
             // Spell targets an enemy.
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_TARGET_ENEMY ||
@@ -1184,19 +1184,19 @@ void ScriptMgr::FillSpellSummary()
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_DEST_AREA_ENEMY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_SRC_CASTER ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_DEST_DYNOBJ_ENEMY)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_ANY_ENEMY-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_ANY_ENEMY-1);
 
             // Spell targets a single friend (or self).
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_CASTER ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_TARGET_ALLY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_TARGET_PARTY)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_SINGLE_FRIEND-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_SINGLE_FRIEND-1);
 
             // Spell targets AoE friends.
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_CASTER_AREA_PARTY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_LASTTARGET_AREA_PARTY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_SRC_CASTER)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_AOE_FRIEND-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_AOE_FRIEND-1);
 
             // Spell targets any friend (or self).
             if (spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_CASTER ||
@@ -1205,27 +1205,29 @@ void ScriptMgr::FillSpellSummary()
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_CASTER_AREA_PARTY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_UNIT_LASTTARGET_AREA_PARTY ||
                 spellEffectInfo.TargetA.GetTarget() == TARGET_SRC_CASTER)
-                SpellSummary[i].Targets |= 1 << (SELECT_TARGET_ANY_FRIEND-1);
+                summary[i].Targets |= 1 << (SELECT_TARGET_ANY_FRIEND-1);
 
             // Make sure that this spell includes a damage effect.
             if (spellEffectInfo.Effect == SPELL_EFFECT_SCHOOL_DAMAGE ||
                 spellEffectInfo.Effect == SPELL_EFFECT_INSTAKILL ||
                 spellEffectInfo.Effect == SPELL_EFFECT_ENVIRONMENTAL_DAMAGE ||
                 spellEffectInfo.Effect == SPELL_EFFECT_HEALTH_LEECH)
-                SpellSummary[i].Effects |= 1 << (SELECT_EFFECT_DAMAGE-1);
+                summary[i].Effects |= 1 << (SELECT_EFFECT_DAMAGE-1);
 
             // Make sure that this spell includes a healing effect (or an apply aura with a periodic heal).
             if (spellEffectInfo.Effect == SPELL_EFFECT_HEAL ||
                 spellEffectInfo.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
                 spellEffectInfo.Effect == SPELL_EFFECT_HEAL_MECHANICAL ||
                 (spellEffectInfo.Effect == SPELL_EFFECT_APPLY_AURA  && spellEffectInfo.ApplyAuraName == 8))
-                SpellSummary[i].Effects |= 1 << (SELECT_EFFECT_HEALING-1);
+                summary[i].Effects |= 1 << (SELECT_EFFECT_HEALING-1);
 
             // Make sure that this spell applies an aura.
             if (spellEffectInfo.Effect == SPELL_EFFECT_APPLY_AURA)
-                SpellSummary[i].Effects |= 1 << (SELECT_EFFECT_AURA-1);
+                summary[i].Effects |= 1 << (SELECT_EFFECT_AURA-1);
         }
     }
+
+    delete[] std::exchange(SpellSummary, summary);
 }
 
 template<typename T, typename F, typename O>

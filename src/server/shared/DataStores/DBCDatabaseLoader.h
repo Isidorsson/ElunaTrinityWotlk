@@ -19,6 +19,7 @@
 #define DBCDatabaseLoader_h__
 
 #include "DBCFileLoader.h"
+#include "DatabaseEnvFwd.h"
 #include <string>
 #include <vector>
 
@@ -26,9 +27,16 @@ struct TC_SHARED_API DBCDatabaseLoader
 {
     DBCDatabaseLoader(char const* dbTable, char const* dbFormatString, char const* index, char const* dbcFormatString, std::vector<char*>& stringPool);
 
-    char* Load(uint32& records, char**& indexTable);
+    /// Adds the rows of the table to indexTable. Returns the new records, nullptr if there are none.
+    /// Data the store cannot take is described in error, the store must not be used then.
+    char* Load(uint32& records, char**& indexTable, DBCLoadMode mode, std::string& error);
 
 private:
+    std::string CheckResult(ResultSet& result, DBCLoadMode mode) const;
+    bool IsReadable() const;
+    static void GrowIndex(uint32& records, char**& indexTable, uint32 newSize);
+    void FillRecord(Field* fields, char* record);
+
     char const* _sqlTableName;
     char const* _formatString;
     char const* _indexName;

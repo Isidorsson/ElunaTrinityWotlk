@@ -40,6 +40,7 @@ void AddSC_instance_commandscript();
 void AddSC_learn_commandscript();
 void AddSC_lfg_commandscript();
 void AddSC_list_commandscript();
+void AddSC_livereload_commandscript();
 void AddSC_lookup_commandscript();
 void AddSC_message_commandscript();
 void AddSC_misc_commandscript();
@@ -87,6 +88,7 @@ void AddCommandsScripts()
     AddSC_lookup_commandscript();
     AddSC_lfg_commandscript();
     AddSC_list_commandscript();
+    AddSC_livereload_commandscript();
     AddSC_message_commandscript();
     AddSC_misc_commandscript();
     AddSC_mmaps_commandscript();

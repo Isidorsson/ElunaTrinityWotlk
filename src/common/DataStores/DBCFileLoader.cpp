@@ -15,104 +15,167 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include "DBCFileLoader.h"
 #include "Errors.h"
+#include <algorithm>
+#include <stdio.h>
+#include <string.h>
 
-DBCFileLoader::DBCFileLoader() : recordSize(0), recordCount(0), fieldCount(0), stringSize(0), fieldsOffset(nullptr), data(nullptr), stringTable(nullptr) { }
-
-bool DBCFileLoader::Load(char const* filename, char const* fmt)
+namespace
 {
-    uint32 header;
-    if (data)
+    constexpr uint32 DBC_MAGIC = 0x43424457;                // 'WDBC'
+    constexpr std::size_t DBC_HEADER_SIZE = 5 * sizeof(uint32);
+
+    bool IsByteField(char type)
     {
-        delete [] data;
-        data = nullptr;
+        return type == FT_BYTE || type == FT_NA_BYTE;
     }
 
-    FILE* f = fopen(filename, "rb");
-    if (!f)
-        return false;
-
-    if (fread(&header, 4, 1, f) != 1)                        // Number of records
+    bool IsUnusedField(char type)
     {
-        fclose(f);
-        return false;
+        return type == FT_NA || type == FT_NA_BYTE;
     }
 
-    EndianConvert(header);
-
-    if (header != 0x43424457)                                //'WDBC'
+    bool IsIndexField(char type)
     {
-        fclose(f);
-        return false;
+        return type == FT_IND || type == FT_SORT;
     }
-
-    if (fread(&recordCount, 4, 1, f) != 1)                   // Number of records
-    {
-        fclose(f);
-        return false;
-    }
-
-    EndianConvert(recordCount);
-
-    if (fread(&fieldCount, 4, 1, f) != 1)                    // Number of fields
-    {
-        fclose(f);
-        return false;
-    }
-
-    EndianConvert(fieldCount);
-
-    if (fread(&recordSize, 4, 1, f) != 1)                    // Size of a record
-    {
-        fclose(f);
-        return false;
-    }
-
-    EndianConvert(recordSize);
-
-    if (fread(&stringSize, 4, 1, f) != 1)                    // String size
-    {
-        fclose(f);
-        return false;
-    }
-
-    EndianConvert(stringSize);
-
-    fieldsOffset = new uint32[fieldCount];
-    fieldsOffset[0] = 0;
-    for (uint32 i = 1; i < fieldCount; ++i)
-    {
-        fieldsOffset[i] = fieldsOffset[i - 1];
-        if (fmt[i - 1] == FT_BYTE || fmt[i - 1] == FT_NA_BYTE)  // byte fields
-            fieldsOffset[i] += sizeof(uint8);
-        else                                                // 4 byte fields (int32/float/strings)
-            fieldsOffset[i] += sizeof(uint32);
-    }
-
-    data = new unsigned char[recordSize * recordCount + stringSize];
-    stringTable = data + recordSize*recordCount;
-
-    if (fread(data, recordSize * recordCount + stringSize, 1, f) != 1)
-    {
-        fclose(f);
-        return false;
-    }
-
-    fclose(f);
-
-    return true;
 }
 
-DBCFileLoader::~DBCFileLoader()
-{
-    delete[] data;
+DBCFileLoader::DBCFileLoader() : recordSize(0), recordCount(0), fieldCount(0), stringSize(0), fileSize(0), data(nullptr), stringTable(nullptr) { }
 
-    delete[] fieldsOffset;
+DBCFileLoader::~DBCFileLoader() = default;
+
+bool DBCFileLoader::Load(char const* filename, char const* fmt, DBCLoadMode mode /*= DBCLoadMode::Tolerant*/, std::string* error /*= nullptr*/)
+{
+    Clear();
+
+    std::string problem = ReadFile(filename);
+    if (problem.empty())
+        problem = ParseHeader(fmt, mode);
+    if (problem.empty())
+        problem = CheckRecords(fmt, mode);
+    if (problem.empty())
+        return true;
+
+    Clear();
+    if (error)
+        *error = std::move(problem);
+
+    return false;
+}
+
+void DBCFileLoader::Clear()
+{
+    recordSize = recordCount = fieldCount = stringSize = 0;
+    fieldsOffset.clear();
+    file.reset();
+    fileSize = 0;
+    data = nullptr;
+    stringTable = nullptr;
+}
+
+// Reads everything at once: an editor cannot replace a file that is still open here
+std::string DBCFileLoader::ReadFile(char const* filename)
+{
+    FILE* f = fopen(filename, "rb");
+    if (!f)
+        return "the file is missing or can not be opened";
+
+    fseek(f, 0, SEEK_END);
+    long const size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < long(DBC_HEADER_SIZE))
+    {
+        fclose(f);
+        return "the file is too short for a DBC file";
+    }
+
+    fileSize = std::size_t(size);
+    file = std::make_unique<unsigned char[]>(fileSize);
+    bool const complete = fread(file.get(), fileSize, 1, f) == 1;
+    fclose(f);
+
+    return complete ? "" : "the file could not be read to its end";
+}
+
+std::string DBCFileLoader::ParseHeader(char const* fmt, DBCLoadMode mode)
+{
+    uint32 header[5];
+    static_assert(sizeof(header) == DBC_HEADER_SIZE);
+    memcpy(header, file.get(), DBC_HEADER_SIZE);
+    for (uint32& value : header)
+        EndianConvert(value);
+
+    if (header[0] != DBC_MAGIC)
+        return "the file does not start with WDBC";
+
+    recordCount = header[1];
+    fieldCount = header[2];
+    recordSize = header[3];
+    stringSize = header[4];
+
+    std::size_t const expectedFields = strlen(fmt);
+    if (fieldCount != expectedFields)
+        return "the file has " + std::to_string(fieldCount) + " fields, the server expects " + std::to_string(expectedFields);
+
+    uint64 const contentSize = uint64(recordCount) * recordSize + stringSize;
+    if (!contentSize)
+        return "the file is empty";
+
+    uint64 const expectedSize = DBC_HEADER_SIZE + contentSize;
+    if (fileSize < expectedSize || (mode == DBCLoadMode::Strict && fileSize != expectedSize))
+        return "the file size does not match its header, it is damaged or not completely written";
+
+    data = file.get() + DBC_HEADER_SIZE;
+    stringTable = data + std::size_t(recordCount) * recordSize;
+    if (mode == DBCLoadMode::Strict && GetTerminatedStringSize() != stringSize)
+        return "the text block at the end of the file is damaged";
+
+    return "";
+}
+
+std::string DBCFileLoader::CheckRecords(char const* fmt, DBCLoadMode mode)
+{
+    uint32 offset = 0;
+    for (uint32 i = 0; i < fieldCount; ++i)
+    {
+        fieldsOffset.push_back(offset);
+        offset += IsByteField(fmt[i]) ? sizeof(uint8) : sizeof(uint32);
+
+        // Unused fields may lie outside, PowerDisplay.dbc has byte fields the format counts as four bytes
+        if (!IsUnusedField(fmt[i]) && offset > recordSize)
+            return "the records are too short for the fields the server reads";
+    }
+
+    uint32 const idLimit = GetIdLimit(mode);
+    uint32 const textLimit = GetTerminatedStringSize();
+    for (uint32 field = 0; field < fieldCount; ++field)
+    {
+        bool const isIndex = IsIndexField(fmt[field]);
+        if (!isIndex && fmt[field] != FT_STRING)
+            continue;
+
+        uint32 const limit = isIndex ? idLimit : textLimit;
+        for (uint32 row = 0; row < recordCount; ++row)
+        {
+            uint32 const value = getRecord(row).getUInt(field);
+            if (value >= limit)
+                return "row " + std::to_string(row) + (isIndex ? " has the invalid id " : " has the invalid text offset ") + std::to_string(value);
+        }
+    }
+
+    return "";
+}
+
+// A text that starts behind the last terminator has no end
+uint32 DBCFileLoader::GetTerminatedStringSize() const
+{
+    uint32 size = stringSize;
+    while (size && stringTable[size - 1] != '\0')
+        --size;
+
+    return size;
 }
 
 DBCFileLoader::Record DBCFileLoader::getRecord(size_t id)
@@ -258,7 +321,7 @@ char* DBCFileLoader::AutoProduceData(char const* format, uint32& records, char**
     return dataTable;
 }
 
-char* DBCFileLoader::AutoProduceStrings(char const* format, char* dataTable)
+char* DBCFileLoader::AutoProduceStrings(char const* format, char* dataTable, uint32 rows)
 {
     if (strlen(format) != fieldCount)
         return nullptr;
@@ -268,7 +331,7 @@ char* DBCFileLoader::AutoProduceStrings(char const* format, char* dataTable)
 
     uint32 offset = 0;
 
-    for (uint32 y = 0; y < recordCount; ++y)
+    for (uint32 y = 0, count = std::min(rows, recordCount); y < count; ++y)
     {
         for (uint32 x = 0; x < fieldCount; ++x)
         {

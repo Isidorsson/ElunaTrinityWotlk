@@ -23,10 +23,15 @@
 #include "IteratorPair.h"
 #include "Log.h"
 #include "ObjectDefines.h"
+#include "Optional.h"
 #include "Regex.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Util.h"
+#include <boost/filesystem/operations.hpp>
+#include <algorithm>
+#include <map>
 
 // temporary hack until includes are sorted out (don't want to pull in Windows.h)
 #ifdef GetClassName
@@ -215,208 +220,219 @@ DBCStorage <WorldMapAreaEntry> sWorldMapAreaStore(WorldMapAreaEntryfmt);
 DBCStorage <WorldMapOverlayEntry> sWorldMapOverlayStore(WorldMapOverlayEntryfmt);
 DBCStorage <WorldSafeLocsEntry> sWorldSafeLocsStore(WorldSafeLocsEntryfmt);
 
-typedef std::list<std::string> StoreProblemList;
-
-uint32 DBCFileCount = 0;
-
-template<class T>
-inline void LoadDBC(uint32& availableDbcLocales, StoreProblemList& errors, DBCStorage<T>& storage, std::string const& dbcPath, std::string const& filename,
-                    char const* dbTable = nullptr, char const* dbFormat = nullptr, char const* dbIndexName = nullptr)
+namespace
 {
-    // compatibility format and C++ structure sizes
-    ASSERT(DBCFileLoader::GetFormatRecordSize(storage.GetFormat()) == sizeof(T),
-        "Size of '%s' set by format string (%u) not equal size of C++ structure (%u).",
-        filename.c_str(), DBCFileLoader::GetFormatRecordSize(storage.GetFormat()), uint32(sizeof(T)));
-
-    ++DBCFileCount;
-    std::string dbcFilename = dbcPath + filename;
-
-    if (storage.Load(dbcFilename.c_str()))
-    {
-        for (uint8 i = 0; i < TOTAL_LOCALES; ++i)
-        {
-            if (!(availableDbcLocales & (1 << i)))
-                continue;
-
-            std::string localizedName(dbcPath);
-            localizedName.append(localeNames[i]);
-            localizedName.push_back('/');
-            localizedName.append(filename);
-
-            if (!storage.LoadStringsFrom(localizedName.c_str()))
-                availableDbcLocales &= ~(1 << i);             // mark as not available for speedup next checks
-        }
-
-        if (dbTable)
-            storage.LoadFromDB(dbTable, dbFormat, dbIndexName);
-    }
-    else
-    {
-        // sort problematic dbc to (1) non compatible and (2) non-existed
-        if (FILE* f = fopen(dbcFilename.c_str(), "rb"))
-        {
-            std::ostringstream stream;
-            stream << dbcFilename << " exists, and has " << storage.GetFieldCount() << " field(s) (expected " << strlen(storage.GetFormat()) << "). Extracted file might be from wrong client version or a database-update has been forgotten. Search on forum for TCE00008 for more info.";
-            std::string buf = stream.str();
-            errors.push_back(buf);
-            fclose(f);
-        }
-        else
-            errors.push_back(dbcFilename);
-    }
+    // One bit per locale with its own folder of DBC files
+    uint32 AvailableDbcLocales = 0xFFFFFFFF;
 }
 
-void LoadDBCStores(const std::string& dataPath)
+std::vector<DBCFileInfo> const& GetDBCFiles()
 {
-    uint32 oldMSTime = getMSTime();
+    static std::vector<DBCFileInfo> const files =
+    {
+        { .Name = "AreaTable.dbc", .Store = &sAreaTableStore, .RequiredId = 4987 }, // last area added in 3.3.5a
+        { "Achievement_Criteria.dbc", &sAchievementCriteriaStore },
+        { "AreaTrigger.dbc", &sAreaTriggerStore },
+        { "AreaGroup.dbc", &sAreaGroupStore },
+        { "AuctionHouse.dbc", &sAuctionHouseStore },
+        { "BankBagSlotPrices.dbc", &sBankBagSlotPricesStore },
+        { "BannedAddOns.dbc", &sBannedAddOnsStore },
+        { "BattlemasterList.dbc", &sBattlemasterListStore },
+        { "BarberShopStyle.dbc", &sBarberShopStyleStore },
+        { "CharacterFacialHairStyles.dbc", &sCharacterFacialHairStylesStore },
+        { "CharSections.dbc", &sCharSectionsStore },
+        { .Name = "CharStartOutfit.dbc", .Store = &sCharStartOutfitStore, .IsEditedByServer = true },
+        { .Name = "CharTitles.dbc", .Store = &sCharTitlesStore, .RequiredId = 177 }, // last char title added in 3.3.5a
+        { "ChatChannels.dbc", &sChatChannelsStore },
+        { "ChrClasses.dbc", &sChrClassesStore },
+        { "ChrRaces.dbc", &sChrRacesStore },
+        { "CinematicCamera.dbc", &sCinematicCameraStore },
+        { "CinematicSequences.dbc", &sCinematicSequencesStore },
+        { "CreatureDisplayInfo.dbc", &sCreatureDisplayInfoStore },
+        { "CreatureDisplayInfoExtra.dbc", &sCreatureDisplayInfoExtraStore },
+        { "CreatureFamily.dbc", &sCreatureFamilyStore },
+        { "CreatureModelData.dbc", &sCreatureModelDataStore },
+        { "CreatureSpellData.dbc", &sCreatureSpellDataStore },
+        { "CreatureType.dbc", &sCreatureTypeStore },
+        { "CurrencyTypes.dbc", &sCurrencyTypesStore },
+        { "DestructibleModelData.dbc", &sDestructibleModelDataStore },
+        { "DungeonEncounter.dbc", &sDungeonEncounterStore },
+        { "DurabilityCosts.dbc", &sDurabilityCostsStore },
+        { "DurabilityQuality.dbc", &sDurabilityQualityStore },
+        { "Emotes.dbc", &sEmotesStore },
+        { "EmotesText.dbc", &sEmotesTextStore },
+        { "EmotesTextSound.dbc", &sEmotesTextSoundStore },
+        { "Faction.dbc", &sFactionStore },
+        { "FactionTemplate.dbc", &sFactionTemplateStore },
+        { "GameObjectArtKit.dbc", &sGameObjectArtKitStore },
+        { .Name = "GameObjectDisplayInfo.dbc", .Store = &sGameObjectDisplayInfoStore, .IsEditedByServer = true },
+        { .Name = "GemProperties.dbc", .Store = &sGemPropertiesStore, .RequiredId = 1629 }, // last gem property added in 3.3.5a
+        { "GlyphProperties.dbc", &sGlyphPropertiesStore },
+        { "GlyphSlot.dbc", &sGlyphSlotStore },
+        { "gtBarberShopCostBase.dbc", &sGtBarberShopCostBaseStore },
+        { "gtCombatRatings.dbc", &sGtCombatRatingsStore },
+        { "gtChanceToMeleeCritBase.dbc", &sGtChanceToMeleeCritBaseStore },
+        { "gtChanceToMeleeCrit.dbc", &sGtChanceToMeleeCritStore },
+        { "gtChanceToSpellCritBase.dbc", &sGtChanceToSpellCritBaseStore },
+        { "gtChanceToSpellCrit.dbc", &sGtChanceToSpellCritStore },
+        { "gtNPCManaCostScaler.dbc", &sGtNPCManaCostScalerStore },
+        { "gtOCTClassCombatRatingScalar.dbc", &sGtOCTClassCombatRatingScalarStore },
+        { "gtOCTRegenHP.dbc", &sGtOCTRegenHPStore },
+        //{ "gtOCTRegenMP.dbc", &sGtOCTRegenMPStore }, -- not used currently
+        { "gtRegenHPPerSpt.dbc", &sGtRegenHPPerSptStore },
+        { "gtRegenMPPerSpt.dbc", &sGtRegenMPPerSptStore },
+        { .Name = "Holidays.dbc", .Store = &sHolidaysStore, .IsEditedByServer = true },
+        { .Name = "Item.dbc", .Store = &sItemStore, .RequiredId = 56806 }, // last client known item added in 3.3.5a
+        { "ItemBagFamily.dbc", &sItemBagFamilyStore },
+        //{ "ItemDisplayInfo.dbc", &sItemDisplayInfoStore }, -- not used currently
+        //{ "ItemCondExtCosts.dbc", &sItemCondExtCostsStore },
+        { .Name = "ItemExtendedCost.dbc", .Store = &sItemExtendedCostStore, .RequiredId = 2997 }, // last item extended cost added in 3.3.5a
+        { "ItemLimitCategory.dbc", &sItemLimitCategoryStore },
+        { "ItemRandomProperties.dbc", &sItemRandomPropertiesStore },
+        { "ItemRandomSuffix.dbc", &sItemRandomSuffixStore },
+        { "ItemSet.dbc", &sItemSetStore },
+        { "LFGDungeons.dbc", &sLFGDungeonStore },
+        { "LFGDungeonExpansion.dbc", &sLFGDungeonExpansionStore },
+        { "Light.dbc", &sLightStore },
+        { "LiquidType.dbc", &sLiquidTypeStore },
+        { .Name = "Lock.dbc", .Store = &sLockStore, .IsEditedByServer = true },
+        { "MailTemplate.dbc", &sMailTemplateStore },
+        { .Name = "Map.dbc", .Store = &sMapStore, .RequiredId = 724 }, // last map added in 3.3.5a
+        { "MapDifficulty.dbc", &sMapDifficultyStore },
+        { "Movie.dbc", &sMovieStore },
+        { "NamesProfanity.dbc", &sNamesProfanityStore },
+        { "NamesReserved.dbc", &sNamesReservedStore },
+        { "OverrideSpellData.dbc", &sOverrideSpellDataStore },
+        { "PowerDisplay.dbc", &sPowerDisplayStore },
+        { "PvpDifficulty.dbc", &sPvPDifficultyStore },
+        { "QuestXP.dbc", &sQuestXPStore },
+        { "QuestFactionReward.dbc", &sQuestFactionRewardStore },
+        { "QuestSort.dbc", &sQuestSortStore },
+        { "RandPropPoints.dbc", &sRandPropPointsStore },
+        { "ScalingStatDistribution.dbc", &sScalingStatDistributionStore },
+        { "ScalingStatValues.dbc", &sScalingStatValuesStore },
+        { "SkillLine.dbc", &sSkillLineStore },
+        { .Name = "SkillLineAbility.dbc", .Store = &sSkillLineAbilityStore, .IsEditedByServer = true },
+        { "SkillRaceClassInfo.dbc", &sSkillRaceClassInfoStore },
+        { "SkillTiers.dbc", &sSkillTiersStore },
+        { "SoundEntries.dbc", &sSoundEntriesStore },
+        { "SpellCastTimes.dbc", &sSpellCastTimesStore },
+        { "SpellCategory.dbc", &sSpellCategoryStore },
+        { "SpellDuration.dbc", &sSpellDurationStore },
+        { "SpellFocusObject.dbc", &sSpellFocusObjectStore },
+        { "SpellItemEnchantment.dbc", &sSpellItemEnchantmentStore },
+        { "SpellItemEnchantmentCondition.dbc", &sSpellItemEnchantmentConditionStore },
+        { "SpellRadius.dbc", &sSpellRadiusStore },
+        { "SpellRange.dbc", &sSpellRangeStore },
+        { "SpellRuneCost.dbc", &sSpellRuneCostStore },
+        { "SpellShapeshiftForm.dbc", &sSpellShapeshiftFormStore },
+        { "SpellVisual.dbc", &sSpellVisualStore },
+        { "StableSlotPrices.dbc", &sStableSlotPricesStore },
+        { .Name = "SummonProperties.dbc", .Store = &sSummonPropertiesStore, .IsEditedByServer = true },
+        { "Talent.dbc", &sTalentStore },
+        { "TalentTab.dbc", &sTalentTabStore },
+        { .Name = "TaxiNodes.dbc", .Store = &sTaxiNodesStore, .IsEditedByServer = true },
+        { "TaxiPath.dbc", &sTaxiPathStore },
+        { "TaxiPathNode.dbc", &sTaxiPathNodeStore },
+        { "TeamContributionPoints.dbc", &sTeamContributionPointsStore },
+        { "TotemCategory.dbc", &sTotemCategoryStore },
+        { "TransportAnimation.dbc", &sTransportAnimationStore },
+        { "TransportRotation.dbc", &sTransportRotationStore },
+        { "Vehicle.dbc", &sVehicleStore },
+        { "VehicleSeat.dbc", &sVehicleSeatStore },
+        { "WMOAreaTable.dbc", &sWMOAreaTableStore },
+        { "WorldMapArea.dbc", &sWorldMapAreaStore },
+        { "WorldMapOverlay.dbc", &sWorldMapOverlayStore },
+        { "WorldSafeLocs.dbc", &sWorldSafeLocsStore },
+        { .Name = "Achievement.dbc", .Store = &sAchievementStore, .IsEditedByServer = true,
+            .OverlayTable = "achievement_dbc", .OverlayFormat = CustomAchievementfmt, .OverlayIndex = CustomAchievementIndex },
+        { .Name = "Spell.dbc", .Store = &sSpellStore, .RequiredId = 80864, // last added spell in 3.3.5a
+            .OverlayTable = "spell_dbc", .OverlayFormat = CustomSpellEntryfmt, .OverlayIndex = CustomSpellEntryIndex },
+        { .Name = "SpellDifficulty.dbc", .Store = &sSpellDifficultyStore,
+            .OverlayTable = "spelldifficulty_dbc", .OverlayFormat = CustomSpellDifficultyfmt, .OverlayIndex = CustomSpellDifficultyIndex }
+    };
 
-    std::string dbcPath = dataPath + "dbc/";
+    return files;
+}
 
-    StoreProblemList bad_dbc_files;
-    uint32 availableDbcLocales = 0xFFFFFFFF;
+bool LoadDBCFile(DBCFileInfo const& file, DBCStorageBase& target, std::string const& dataPath, std::string& error)
+{
+    // A damaged file that is saved while the server runs must not replace good data
+    DBCLoadMode const mode = &target == file.Store ? DBCLoadMode::Tolerant : DBCLoadMode::Strict;
+    std::string const dbcPath = dataPath + "dbc/";
+    if (!target.Load((dbcPath + file.Name).c_str(), mode, error))
+        return false;
 
-#define LOAD_DBC(store, file) LoadDBC(availableDbcLocales, bad_dbc_files, store, dbcPath, file)
+    // a locale that lacks a later file is no longer available, but its texts of this file are in use
+    static std::map<DBCStorageBase const*, uint32> usedLocales;
+    uint32 const locales = mode == DBCLoadMode::Tolerant ? AvailableDbcLocales : usedLocales[file.Store];
+    for (uint8 i = 0; i < TOTAL_LOCALES; ++i)
+    {
+        if (!(locales & (1 << i)))
+            continue;
 
-    LOAD_DBC(sAreaTableStore,                     "AreaTable.dbc");
-    LOAD_DBC(sAchievementCriteriaStore,           "Achievement_Criteria.dbc");
-    LOAD_DBC(sAreaTriggerStore,                   "AreaTrigger.dbc");
-    LOAD_DBC(sAreaGroupStore,                     "AreaGroup.dbc");
-    LOAD_DBC(sAuctionHouseStore,                  "AuctionHouse.dbc");
-    LOAD_DBC(sBankBagSlotPricesStore,             "BankBagSlotPrices.dbc");
-    LOAD_DBC(sBannedAddOnsStore,                  "BannedAddOns.dbc");
-    LOAD_DBC(sBattlemasterListStore,              "BattlemasterList.dbc");
-    LOAD_DBC(sBarberShopStyleStore,               "BarberShopStyle.dbc");
-    LOAD_DBC(sCharacterFacialHairStylesStore,     "CharacterFacialHairStyles.dbc");
-    LOAD_DBC(sCharSectionsStore,                  "CharSections.dbc");
-    LOAD_DBC(sCharStartOutfitStore,               "CharStartOutfit.dbc");
-    LOAD_DBC(sCharTitlesStore,                    "CharTitles.dbc");
-    LOAD_DBC(sChatChannelsStore,                  "ChatChannels.dbc");
-    LOAD_DBC(sChrClassesStore,                    "ChrClasses.dbc");
-    LOAD_DBC(sChrRacesStore,                      "ChrRaces.dbc");
-    LOAD_DBC(sCinematicCameraStore,               "CinematicCamera.dbc");
-    LOAD_DBC(sCinematicSequencesStore,            "CinematicSequences.dbc");
-    LOAD_DBC(sCreatureDisplayInfoStore,           "CreatureDisplayInfo.dbc");
-    LOAD_DBC(sCreatureDisplayInfoExtraStore,      "CreatureDisplayInfoExtra.dbc");
-    LOAD_DBC(sCreatureFamilyStore,                "CreatureFamily.dbc");
-    LOAD_DBC(sCreatureModelDataStore,             "CreatureModelData.dbc");
-    LOAD_DBC(sCreatureSpellDataStore,             "CreatureSpellData.dbc");
-    LOAD_DBC(sCreatureTypeStore,                  "CreatureType.dbc");
-    LOAD_DBC(sCurrencyTypesStore,                 "CurrencyTypes.dbc");
-    LOAD_DBC(sDestructibleModelDataStore,         "DestructibleModelData.dbc");
-    LOAD_DBC(sDungeonEncounterStore,              "DungeonEncounter.dbc");
-    LOAD_DBC(sDurabilityCostsStore,               "DurabilityCosts.dbc");
-    LOAD_DBC(sDurabilityQualityStore,             "DurabilityQuality.dbc");
-    LOAD_DBC(sEmotesStore,                        "Emotes.dbc");
-    LOAD_DBC(sEmotesTextStore,                    "EmotesText.dbc");
-    LOAD_DBC(sEmotesTextSoundStore,               "EmotesTextSound.dbc");
-    LOAD_DBC(sFactionStore,                       "Faction.dbc");
-    LOAD_DBC(sFactionTemplateStore,               "FactionTemplate.dbc");
-    LOAD_DBC(sGameObjectArtKitStore,              "GameObjectArtKit.dbc");
-    LOAD_DBC(sGameObjectDisplayInfoStore,         "GameObjectDisplayInfo.dbc");
-    LOAD_DBC(sGemPropertiesStore,                 "GemProperties.dbc");
-    LOAD_DBC(sGlyphPropertiesStore,               "GlyphProperties.dbc");
-    LOAD_DBC(sGlyphSlotStore,                     "GlyphSlot.dbc");
-    LOAD_DBC(sGtBarberShopCostBaseStore,          "gtBarberShopCostBase.dbc");
-    LOAD_DBC(sGtCombatRatingsStore,               "gtCombatRatings.dbc");
-    LOAD_DBC(sGtChanceToMeleeCritBaseStore,       "gtChanceToMeleeCritBase.dbc");
-    LOAD_DBC(sGtChanceToMeleeCritStore,           "gtChanceToMeleeCrit.dbc");
-    LOAD_DBC(sGtChanceToSpellCritBaseStore,       "gtChanceToSpellCritBase.dbc");
-    LOAD_DBC(sGtChanceToSpellCritStore,           "gtChanceToSpellCrit.dbc");
-    LOAD_DBC(sGtNPCManaCostScalerStore,           "gtNPCManaCostScaler.dbc");
-    LOAD_DBC(sGtOCTClassCombatRatingScalarStore,  "gtOCTClassCombatRatingScalar.dbc");
-    LOAD_DBC(sGtOCTRegenHPStore,                  "gtOCTRegenHP.dbc");
-    //LOAD_DBC(sGtOCTRegenMPStore,                  "gtOCTRegenMP.dbc");       -- not used currently
-    LOAD_DBC(sGtRegenHPPerSptStore,               "gtRegenHPPerSpt.dbc");
-    LOAD_DBC(sGtRegenMPPerSptStore,               "gtRegenMPPerSpt.dbc");
-    LOAD_DBC(sHolidaysStore,                      "Holidays.dbc");
-    LOAD_DBC(sItemStore,                          "Item.dbc");
-    LOAD_DBC(sItemBagFamilyStore,                 "ItemBagFamily.dbc");
-    //LOAD_DBC(sItemDisplayInfoStore,               "ItemDisplayInfo.dbc");     -- not used currently
-    //LOAD_DBC(sItemCondExtCostsStore,              "ItemCondExtCosts.dbc");
-    LOAD_DBC(sItemExtendedCostStore,              "ItemExtendedCost.dbc");
-    LOAD_DBC(sItemLimitCategoryStore,             "ItemLimitCategory.dbc");
-    LOAD_DBC(sItemRandomPropertiesStore,          "ItemRandomProperties.dbc");
-    LOAD_DBC(sItemRandomSuffixStore,              "ItemRandomSuffix.dbc");
-    LOAD_DBC(sItemSetStore,                       "ItemSet.dbc");
-    LOAD_DBC(sLFGDungeonStore,                    "LFGDungeons.dbc");
-    LOAD_DBC(sLFGDungeonExpansionStore,           "LFGDungeonExpansion.dbc");
-    LOAD_DBC(sLightStore,                         "Light.dbc");
-    LOAD_DBC(sLiquidTypeStore,                    "LiquidType.dbc");
-    LOAD_DBC(sLockStore,                          "Lock.dbc");
-    LOAD_DBC(sMailTemplateStore,                  "MailTemplate.dbc");
-    LOAD_DBC(sMapStore,                           "Map.dbc");
-    LOAD_DBC(sMapDifficultyStore,                 "MapDifficulty.dbc");
-    LOAD_DBC(sMovieStore,                         "Movie.dbc");
-    LOAD_DBC(sNamesProfanityStore,                "NamesProfanity.dbc");
-    LOAD_DBC(sNamesReservedStore,                 "NamesReserved.dbc");
-    LOAD_DBC(sOverrideSpellDataStore,             "OverrideSpellData.dbc");
-    LOAD_DBC(sPowerDisplayStore,                  "PowerDisplay.dbc");
-    LOAD_DBC(sPvPDifficultyStore,                 "PvpDifficulty.dbc");
-    LOAD_DBC(sQuestXPStore,                       "QuestXP.dbc");
-    LOAD_DBC(sQuestFactionRewardStore,            "QuestFactionReward.dbc");
-    LOAD_DBC(sQuestSortStore,                     "QuestSort.dbc");
-    LOAD_DBC(sRandPropPointsStore,                "RandPropPoints.dbc");
-    LOAD_DBC(sScalingStatDistributionStore,       "ScalingStatDistribution.dbc");
-    LOAD_DBC(sScalingStatValuesStore,             "ScalingStatValues.dbc");
-    LOAD_DBC(sSkillLineStore,                     "SkillLine.dbc");
-    LOAD_DBC(sSkillLineAbilityStore,              "SkillLineAbility.dbc");
-    LOAD_DBC(sSkillRaceClassInfoStore,            "SkillRaceClassInfo.dbc");
-    LOAD_DBC(sSkillTiersStore,                    "SkillTiers.dbc");
-    LOAD_DBC(sSoundEntriesStore,                  "SoundEntries.dbc");
-    LOAD_DBC(sSpellCastTimesStore,                "SpellCastTimes.dbc");
-    LOAD_DBC(sSpellCategoryStore,                 "SpellCategory.dbc");
-    LOAD_DBC(sSpellDurationStore,                 "SpellDuration.dbc");
-    LOAD_DBC(sSpellFocusObjectStore,              "SpellFocusObject.dbc");
-    LOAD_DBC(sSpellItemEnchantmentStore,          "SpellItemEnchantment.dbc");
-    LOAD_DBC(sSpellItemEnchantmentConditionStore, "SpellItemEnchantmentCondition.dbc");
-    LOAD_DBC(sSpellRadiusStore,                   "SpellRadius.dbc");
-    LOAD_DBC(sSpellRangeStore,                    "SpellRange.dbc");
-    LOAD_DBC(sSpellRuneCostStore,                 "SpellRuneCost.dbc");
-    LOAD_DBC(sSpellShapeshiftFormStore,           "SpellShapeshiftForm.dbc");
-    LOAD_DBC(sSpellVisualStore,                   "SpellVisual.dbc");
-    LOAD_DBC(sStableSlotPricesStore,              "StableSlotPrices.dbc");
-    LOAD_DBC(sSummonPropertiesStore,              "SummonProperties.dbc");
-    LOAD_DBC(sTalentStore,                        "Talent.dbc");
-    LOAD_DBC(sTalentTabStore,                     "TalentTab.dbc");
-    LOAD_DBC(sTaxiNodesStore,                     "TaxiNodes.dbc");
-    LOAD_DBC(sTaxiPathStore,                      "TaxiPath.dbc");
-    LOAD_DBC(sTaxiPathNodeStore,                  "TaxiPathNode.dbc");
-    LOAD_DBC(sTeamContributionPointsStore,        "TeamContributionPoints.dbc");
-    LOAD_DBC(sTotemCategoryStore,                 "TotemCategory.dbc");
-    LOAD_DBC(sTransportAnimationStore,            "TransportAnimation.dbc");
-    LOAD_DBC(sTransportRotationStore,             "TransportRotation.dbc");
-    LOAD_DBC(sVehicleStore,                       "Vehicle.dbc");
-    LOAD_DBC(sVehicleSeatStore,                   "VehicleSeat.dbc");
-    LOAD_DBC(sWMOAreaTableStore,                  "WMOAreaTable.dbc");
-    LOAD_DBC(sWorldMapAreaStore,                  "WorldMapArea.dbc");
-    LOAD_DBC(sWorldMapOverlayStore,               "WorldMapOverlay.dbc");
-    LOAD_DBC(sWorldSafeLocsStore,                 "WorldSafeLocs.dbc");
+        std::string const localizedName = dbcPath + localeNames[i] + '/' + file.Name;
+        std::string problem;
+        if (target.LoadStringsFrom(localizedName.c_str(), mode, problem))
+        {
+            usedLocales[file.Store] |= 1 << i;
+            continue;
+        }
 
-#undef LOAD_DBC
+        if (mode == DBCLoadMode::Strict)
+        {
+            error = std::string("the translation in dbc/") + localeNames[i] + " can not be used: " + problem;
+            return false;
+        }
 
-#define LOAD_DBC_EXT(store, file, dbtable, dbformat, dbpk) LoadDBC(availableDbcLocales, bad_dbc_files, store, dbcPath, file, dbtable, dbformat, dbpk)
+        // An unusable file leaves only its own texts untranslated
+        boost::system::error_code ignored;
+        if (!boost::filesystem::exists(localizedName, ignored))
+            AvailableDbcLocales &= ~(1 << i);               // mark as not available for speedup next checks
+    }
 
-    LOAD_DBC_EXT(sAchievementStore,     "Achievement.dbc",      "achievement_dbc",      CustomAchievementfmt,     CustomAchievementIndex);
-    LOAD_DBC_EXT(sSpellStore,           "Spell.dbc",            "spell_dbc",            CustomSpellEntryfmt,      CustomSpellEntryIndex);
-    LOAD_DBC_EXT(sSpellDifficultyStore, "SpellDifficulty.dbc",  "spelldifficulty_dbc",  CustomSpellDifficultyfmt, CustomSpellDifficultyIndex);
+    return !file.OverlayTable || target.LoadFromDB(file.OverlayTable, file.OverlayFormat, file.OverlayIndex, mode, error);
+}
 
-#undef LOAD_DBC_EXT
-
-    for (CharacterFacialHairStylesEntry const* entry : sCharacterFacialHairStylesStore)
+static void RebuildFacialHairMap()
+{
+    sCharFacialHairMap.clear();
+    for (CharacterFacialHairStylesEntry const* entry : sCharacterFacialHairStylesStore.GetCurrentRecords())
         if (entry->RaceID && ((1 << (entry->RaceID - 1)) & RACEMASK_ALL_PLAYABLE) != 0) // ignore nonplayable races
             sCharFacialHairMap.insert({ entry->RaceID | (entry->SexID << 8) | (entry->VariationID << 16), entry });
+}
 
-    for (CharSectionsEntry const* entry : sCharSectionsStore)
+static void RebuildCharSectionMap()
+{
+    sCharSectionMap.clear();
+    for (CharSectionsEntry const* entry : sCharSectionsStore.GetCurrentRecords())
         if (entry->RaceID && ((1 << (entry->RaceID - 1)) & RACEMASK_ALL_PLAYABLE) != 0) // ignore nonplayable races
             sCharSectionMap.insert({ entry->BaseSection | (entry->SexID << 8) | (entry->RaceID << 16), entry });
+}
 
-    for (CharStartOutfitEntry const* outfit : sCharStartOutfitStore)
-        sCharStartOutfitMap[outfit->RaceID | (outfit->ClassID << 8) | (outfit->SexID << 16)] = outfit;
+static uint32 GetStartOutfitKey(CharStartOutfitEntry const* outfit)
+{
+    return outfit->RaceID | (outfit->ClassID << 8) | (outfit->SexID << 16);
+}
 
-    for (EmotesTextSoundEntry const* entry : sEmotesTextSoundStore)
+static void RebuildStartOutfitMap()
+{
+    sCharStartOutfitMap.clear();
+    for (CharStartOutfitEntry const* outfit : sCharStartOutfitStore.GetCurrentRecords())
+        sCharStartOutfitMap[GetStartOutfitKey(outfit)] = outfit;
+}
+
+static void RebuildEmotesTextSoundMap()
+{
+    sEmotesTextSoundMap.clear();
+    for (EmotesTextSoundEntry const* entry : sEmotesTextSoundStore.GetCurrentRecords())
         sEmotesTextSoundMap[EmotesTextSoundKey(entry->EmotesTextID, entry->RaceID, entry->SexID)] = entry;
+}
 
-    for (FactionEntry const* faction : sFactionStore)
+static void RebuildFactionTeamMap()
+{
+    sFactionTeamMap.clear();
+    for (FactionEntry const* faction : sFactionStore.GetCurrentRecords())
     {
         if (faction->ParentFactionID)
         {
@@ -424,7 +440,10 @@ void LoadDBCStores(const std::string& dataPath)
             flist.push_back(faction->ID);
         }
     }
+}
 
+static void CorrectGameObjectDisplayInfo()
+{
     for (GameObjectDisplayInfoEntry const* info : sGameObjectDisplayInfoStore)
     {
         if (info->GeoBoxMax.X < info->GeoBoxMin.X)
@@ -434,54 +453,79 @@ void LoadDBCStores(const std::string& dataPath)
         if (info->GeoBoxMax.Z < info->GeoBoxMin.Z)
             std::swap(*(float*)(&info->GeoBoxMax.Z), *(float*)(&info->GeoBoxMin.Z));
     }
+}
 
-    // fill data
-    for (MapDifficultyEntry const* entry : sMapDifficultyStore)
+static void RebuildMapDifficultyMap()
+{
+    sMapDifficultyMap.clear();
+
+    // Players may be inside of an instance whose difficulty was removed
+    for (MapDifficultyEntry const* entry : sMapDifficultyStore.GetRemovedRecords())
         sMapDifficultyMap[{ entry->MapID, Difficulty(entry->Difficulty) }] = entry;
+    for (MapDifficultyEntry const* entry : sMapDifficultyStore.GetCurrentRecords())
+        sMapDifficultyMap[{ entry->MapID, Difficulty(entry->Difficulty) }] = entry;
+}
 
-    for (NamesProfanityEntry const* namesProfanity : sNamesProfanityStore)
+static Optional<Trinity::wregex> CompileNamePattern(char const* pattern, int32 language)
+{
+    std::wstring wpattern;
+    if (language < -1 || language >= TOTAL_LOCALES || !Utf8toWStr(pattern, wpattern))
+        return {};
+
+    try
     {
-        ASSERT(namesProfanity->Language < TOTAL_LOCALES || namesProfanity->Language == -1);
-        std::wstring wname;
-        bool conversionResult = Utf8toWStr(namesProfanity->Name, wname);
-        ASSERT(conversionResult);
+        return Trinity::wregex(wpattern, Trinity::regex::perl | Trinity::regex::icase | Trinity::regex::optimize);
+    }
+    catch (std::runtime_error const&)
+    {
+        return {};
+    }
+}
 
-        if (namesProfanity->Language != -1)
-            NamesProfaneValidators[namesProfanity->Language].emplace_back(wname, Trinity::regex::perl | Trinity::regex::icase | Trinity::regex::optimize);
+bool IsValidNamePattern(char const* pattern, int32 language)
+{
+    return CompileNamePattern(pattern, language).has_value();
+}
+
+template<class T>
+static void RebuildNameValidators(DBCStorage<T> const& store, NameValidationRegexContainer& validators)
+{
+    for (std::vector<Trinity::wregex>& patterns : validators)
+        patterns.clear();
+
+    for (T const* entry : store.GetCurrentRecords())
+    {
+        Optional<Trinity::wregex> const pattern = CompileNamePattern(entry->Name, entry->Language);
+        ASSERT(pattern, "Invalid name pattern '%s' (language %d)", entry->Name, entry->Language);
+
+        if (entry->Language != -1)
+            validators[entry->Language].push_back(*pattern);
         else
-            for (uint32 i = 0; i < TOTAL_LOCALES; ++i)
-                NamesProfaneValidators[i].emplace_back(wname, Trinity::regex::perl | Trinity::regex::icase | Trinity::regex::optimize);
+            for (std::vector<Trinity::wregex>& patterns : validators)
+                patterns.push_back(*pattern);
     }
+}
 
-    for (NamesReservedEntry const* namesReserved : sNamesReservedStore)
-    {
-        ASSERT(namesReserved->Language < TOTAL_LOCALES || namesReserved->Language == -1);
-        std::wstring wname;
-        bool conversionResult = Utf8toWStr(namesReserved->Name, wname);
-        ASSERT(conversionResult);
-
-        if (namesReserved->Language != -1)
-            NamesReservedValidators[namesReserved->Language].emplace_back(wname, Trinity::regex::perl | Trinity::regex::icase | Trinity::regex::optimize);
-        else
-            for (uint32 i = 0; i < TOTAL_LOCALES; ++i)
-                NamesReservedValidators[i].emplace_back(wname, Trinity::regex::perl | Trinity::regex::icase | Trinity::regex::optimize);
-    }
-
-    for (PvPDifficultyEntry const* entry : sPvPDifficultyStore)
-    {
-        ASSERT(entry->RangeIndex < MAX_BATTLEGROUND_BRACKETS, "PvpDifficulty bracket (%d) exceeded max allowed value (%d)", entry->RangeIndex, MAX_BATTLEGROUND_BRACKETS);
-    }
-
-    for (SkillRaceClassInfoEntry const* entry : sSkillRaceClassInfoStore)
+static void RebuildSkillRaceClassInfoMap()
+{
+    SkillRaceClassInfoBySkill.clear();
+    for (SkillRaceClassInfoEntry const* entry : sSkillRaceClassInfoStore.GetCurrentRecords())
         if (sSkillLineStore.LookupEntry(entry->SkillID))
             SkillRaceClassInfoBySkill.emplace(entry->SkillID, entry);
+}
 
-    for (SkillLineAbilityEntry const* skillLine : sSkillLineAbilityStore)
+static void RebuildSkillLineAbilityMaps()
+{
+    sPetFamilySpellsStore.clear();
+    SkillLineAbilitiesBySkill.clear();
+
+    std::vector<CreatureFamilyEntry const*> const families = sCreatureFamilyStore.GetCurrentRecords();
+    for (SkillLineAbilityEntry const* skillLine : sSkillLineAbilityStore.GetCurrentRecords())
     {
         SpellEntry const* spellInfo = sSpellStore.LookupEntry(skillLine->Spell);
         if (spellInfo && spellInfo->Attributes & SPELL_ATTR0_PASSIVE)
         {
-            for (CreatureFamilyEntry const* cFamily : sCreatureFamilyStore)
+            for (CreatureFamilyEntry const* cFamily : families)
             {
                 if (skillLine->SkillLine != cFamily->SkillLine[0] && skillLine->SkillLine != cFamily->SkillLine[1])
                     continue;
@@ -497,9 +541,12 @@ void LoadDBCStores(const std::string& dataPath)
 
         SkillLineAbilitiesBySkill[skillLine->SkillLine].push_back(skillLine);
     }
+}
 
-    // Create Spelldifficulty searcher
-    for (SpellDifficultyEntry const* spellDiff : sSpellDifficultyStore)
+static void RebuildSpellDifficultySearcher()
+{
+    sSpellMgr->ClearSpellDifficultyIds();
+    for (SpellDifficultyEntry const* spellDiff : sSpellDifficultyStore.GetCurrentRecords())
     {
         SpellDifficultyEntry newEntry;
         memset(newEntry.DifficultySpellID, 0, 4*sizeof(uint32));
@@ -521,9 +568,11 @@ void LoadDBCStores(const std::string& dataPath)
             if (newEntry.DifficultySpellID[x])
                 sSpellMgr->SetSpellDifficultyId(uint32(newEntry.DifficultySpellID[x]), spellDiff->ID);
     }
+}
 
-    // create talent spells set
-    for (TalentEntry const* talentInfo : sTalentStore)
+static void AddTalents(std::vector<TalentEntry const*> const& talents)
+{
+    for (TalentEntry const* talentInfo : talents)
     {
         TalentTabEntry const* talentTab = sTalentTabStore.LookupEntry(talentInfo->TabID);
         for (uint8 j = 0; j < MAX_TALENT_RANK; ++j)
@@ -536,135 +585,294 @@ void LoadDBCStores(const std::string& dataPath)
             }
         }
     }
+}
+
+static void AddTalentTabs(std::vector<TalentTabEntry const*> const& tabs)
+{
+    for (TalentTabEntry const* talentTabInfo : tabs)
+    {
+        // prevent memory corruption; otherwise cls will become 12 below
+        if ((talentTabInfo->ClassMask & CLASSMASK_ALL_PLAYABLE) == 0)
+            continue;
+
+        // store class talent tab pages
+        for (uint32 cls = 1; cls < MAX_CLASSES; ++cls)
+            if (talentTabInfo->ClassMask & (1 << (cls - 1)))
+                sTalentTabPages[cls][talentTabInfo->OrderIndex] = talentTabInfo->ID;
+    }
+}
+
+static void RebuildTalentMaps()
+{
+    sTalentSpellPosMap.clear();
+    sPetTalentSpells.clear();
+    memset(sTalentTabPages, 0, sizeof(sTalentTabPages));
+
+    // Online players may still know a removed talent
+    AddTalents(sTalentStore.GetRemovedRecords());
+    AddTalents(sTalentStore.GetCurrentRecords());
 
     // prepare fast data access to bit pos of talent ranks for use at inspecting
-    {
-        // now have all max ranks (and then bit amount used for store talent ranks in inspect)
-        for (TalentTabEntry const* talentTabInfo : sTalentTabStore)
-        {
-            // prevent memory corruption; otherwise cls will become 12 below
-            if ((talentTabInfo->ClassMask & CLASSMASK_ALL_PLAYABLE) == 0)
-                continue;
+    AddTalentTabs(sTalentTabStore.GetRemovedRecords());
+    AddTalentTabs(sTalentTabStore.GetCurrentRecords());
+}
 
-            // store class talent tab pages
-            for (uint32 cls = 1; cls < MAX_CLASSES; ++cls)
-                if (talentTabInfo->ClassMask & (1 << (cls - 1)))
-                    sTalentTabPages[cls][talentTabInfo->OrderIndex] = talentTabInfo->ID;
-        }
+bool IsScriptedTaxiPath(TaxiPathNodeList const& nodes)
+{
+    return !nodes.empty() && nodes[0] && nodes[0]->NodeIndex != 0;
+}
+
+static void RebuildTaxiPaths()
+{
+    // A script that takes over a path of the file adds its own start and end, those of the file lead to it as well
+    sTaxiPathSetBySource.clear();
+    for (TaxiPathEntry const* current : sTaxiPathStore.GetCurrentRecords())
+        for (TaxiPathEntry const* entry : { sTaxiPathStore.LookupOriginal(current->ID), current })
+            sTaxiPathSetBySource[entry->FromTaxiNode][entry->ToTaxiNode] = TaxiPathBySourceAndDestination(entry->ID, entry->Cost);
+
+    uint32 const pathCount = sTaxiPathStore.GetNumRows();
+    TaxiPathNodesByPath nodesByPath(pathCount);             // 0 and some other indexes not used
+    for (TaxiPathNodeEntry const* entry : sTaxiPathNodeStore.GetCurrentRecords())
+    {
+        if (entry->PathID >= pathCount)
+            continue;
+
+        TaxiPathNodeList& nodes = nodesByPath[entry->PathID];
+        if (nodes.size() <= entry->NodeIndex)
+            nodes.resize(entry->NodeIndex + 1);
+
+        nodes[entry->NodeIndex] = entry;
     }
 
-    for (TaxiPathEntry const* entry : sTaxiPathStore)
-        sTaxiPathSetBySource[entry->FromTaxiNode][entry->ToTaxiNode] = TaxiPathBySourceAndDestination(entry->ID, entry->Cost);
+    // Scripts add their nodes only to this container
+    if (sTaxiPathNodesByPath.size() < pathCount)
+        sTaxiPathNodesByPath.resize(pathCount);
+    for (uint32 i = 0; i < pathCount; ++i)
+        if (!nodesByPath[i].empty() && !IsScriptedTaxiPath(sTaxiPathNodesByPath[i]))
+            sTaxiPathNodesByPath[i] = std::move(nodesByPath[i]);
+}
 
-    uint32 pathCount = sTaxiPathStore.GetNumRows();
-    // Calculate path nodes count
-    std::vector<uint32> pathLength;
-    pathLength.resize(pathCount);                           // 0 and some other indexes not used
-    for (TaxiPathNodeEntry const* entry : sTaxiPathNodeStore)
+static std::set<uint32> GetSpellTaxiPaths()
+{
+    std::set<uint32> spellPaths;
+    for (SpellEntry const* sInfo : sSpellStore)
+        for (uint8 j = 0; j < MAX_SPELL_EFFECTS; ++j)
+            if (sInfo->Effect[j] == SPELL_EFFECT_SEND_TAXI)
+                spellPaths.insert(sInfo->EffectMiscValue[j]);
+
+    return spellPaths;
+}
+
+static bool HasOnlySpellPaths(uint32 nodeId, std::set<uint32> const& spellPaths)
+{
+    TaxiPathSetBySource::const_iterator src_i = sTaxiPathSetBySource.find(nodeId);
+    if (src_i == sTaxiPathSetBySource.end() || src_i->second.empty())
+        return false;
+
+    for (auto const& [destination, path] : src_i->second)
+        if (path.price || !spellPaths.contains(path.ID))
+            return false;
+
+    return true;
+}
+
+// The masks take their size from sTaxiNodesStore. Players have masks of the same size.
+static void ResizeTaxiMasks()
+{
+    sTaxiNodesMask = {};
+    sOldContinentsNodesMask = {};
+    sHordeTaxiNodesMask = {};
+    sAllianceTaxiNodesMask = {};
+    sDeathKnightTaxiNodesMask = {};
+}
+
+// Initialize global taxinodes mask
+// include existed nodes that have at least single not spell base (scripted) path
+static void RebuildTaxiMasks()
+{
+    for (TaxiMask* mask : { &sTaxiNodesMask, &sOldContinentsNodesMask, &sHordeTaxiNodesMask, &sAllianceTaxiNodesMask, &sDeathKnightTaxiNodesMask })
+        std::fill(mask->begin(), mask->end(), 0);
+
+    std::set<uint32> const spellPaths = GetSpellTaxiPaths();
+    for (uint32 id = 1; id < sTaxiNodesStore.GetNumRows(); ++id)
     {
-        if (pathLength[entry->PathID] < entry->NodeIndex + 1)
-            pathLength[entry->PathID] = entry->NodeIndex + 1;
+        TaxiNodesEntry* node = const_cast<TaxiNodesEntry*>(sTaxiNodesStore.LookupEntry(id));
+
+        // nodes added by scripts have ids that do not match their position
+        if (!node || node->ID != id || sTaxiNodesStore.IsRemoved(id) || HasOnlySpellPaths(id, spellPaths))
+            continue;
+
+        // valid taxi network node
+        uint32 field = uint32((id - 1) / (sizeof(TaxiMask::value_type) * 8));
+        TaxiMask::value_type submask = TaxiMask::value_type(1 << ((id - 1) % (sizeof(TaxiMask::value_type) * 8)));
+        if (field >= sTaxiNodesMask.size())
+            break;
+
+        sTaxiNodesMask[field] |= submask;
+
+        // the masks depend on the mounts in the file, not on the one set below
+        uint32 const* mounts = sTaxiNodesStore.LookupOriginal(id)->MountCreatureID;
+        if (mounts[0] && mounts[0] != 32981)
+            sHordeTaxiNodesMask[field] |= submask;
+        if (mounts[1] && mounts[1] != 32981)
+            sAllianceTaxiNodesMask[field] |= submask;
+        if (mounts[0] == 32981 || mounts[1] == 32981)
+            sDeathKnightTaxiNodesMask[field] |= submask;
+
+        // old continent node (+ nodes virtually at old continents, check explicitly to avoid loading map files for zone info)
+        if (node->ContinentID < 2 || id == 82 || id == 83 || id == 93 || id == 94)
+            sOldContinentsNodesMask[field] |= submask;
+
+        // fix DK node at Ebon Hold and Shadow Vault flight master
+        if (id == 315 || id == 333)
+            node->MountCreatureID[1] = 32981;
     }
+}
 
-    // Set path length
-    sTaxiPathNodesByPath.resize(pathCount);                 // 0 and some other indexes not used
-    for (uint32 i = 1; i < sTaxiPathNodesByPath.size(); ++i)
-        sTaxiPathNodesByPath[i].resize(pathLength[i]);
-    // fill data
-    for (TaxiPathNodeEntry const* entry : sTaxiPathNodeStore)
-        sTaxiPathNodesByPath[entry->PathID][entry->NodeIndex] = entry;
-
-    // Initialize global taxinodes mask
-    // include existed nodes that have at least single not spell base (scripted) path
-    {
-        std::set<uint32> spellPaths;
-        for (SpellEntry const* sInfo : sSpellStore)
-            for (uint8 j = 0; j < MAX_SPELL_EFFECTS; ++j)
-                if (sInfo->Effect[j] == SPELL_EFFECT_SEND_TAXI)
-                    spellPaths.insert(sInfo->EffectMiscValue[j]);
-
-        // reinitialize internal storage for globals after loading TaxiNodes.db2
-        sTaxiNodesMask = {};
-        sOldContinentsNodesMask = {};
-        sHordeTaxiNodesMask = {};
-        sAllianceTaxiNodesMask = {};
-        sDeathKnightTaxiNodesMask = {};
-        for (TaxiNodesEntry const* node : sTaxiNodesStore)
-        {
-            TaxiPathSetBySource::const_iterator src_i = sTaxiPathSetBySource.find(node->ID);
-            if (src_i != sTaxiPathSetBySource.end() && !src_i->second.empty())
-            {
-                bool ok = false;
-                for (TaxiPathSetForSource::const_iterator dest_i = src_i->second.begin(); dest_i != src_i->second.end(); ++dest_i)
-                {
-                    // not spell path
-                    if (dest_i->second.price || spellPaths.find(dest_i->second.ID) == spellPaths.end())
-                    {
-                        ok = true;
-                        break;
-                    }
-                }
-
-                if (!ok)
-                    continue;
-            }
-
-            // valid taxi network node
-            uint32 field = uint32((node->ID - 1) / (sizeof(TaxiMask::value_type) * 8));
-            TaxiMask::value_type submask = TaxiMask::value_type(1 << ((node->ID - 1) % (sizeof(TaxiMask::value_type) * 8)));
-            sTaxiNodesMask[field] |= submask;
-
-            if (node->MountCreatureID[0] && node->MountCreatureID[0] != 32981)
-                sHordeTaxiNodesMask[field] |= submask;
-            if (node->MountCreatureID[1] && node->MountCreatureID[1] != 32981)
-                sAllianceTaxiNodesMask[field] |= submask;
-            if (node->MountCreatureID[0] == 32981 || node->MountCreatureID[1] == 32981)
-                sDeathKnightTaxiNodesMask[field] |= submask;
-
-            // old continent node (+ nodes virtually at old continents, check explicitly to avoid loading map files for zone info)
-            if (node->ContinentID < 2 || node->ID == 82 || node->ID == 83 || node->ID == 93 || node->ID == 94)
-                sOldContinentsNodesMask[field] |= submask;
-
-            // fix DK node at Ebon Hold and Shadow Vault flight master
-            if (node->ID == 315 || node->ID == 333)
-                const_cast<TaxiNodesEntry*>(node)->MountCreatureID[1] = 32981;
-        }
-    }
-
-    for (WMOAreaTableEntry const* entry : sWMOAreaTableStore)
+static void RebuildWMOAreaMap()
+{
+    sWMOAreaInfoByTripple.clear();
+    for (WMOAreaTableEntry const* entry : sWMOAreaTableStore.GetCurrentRecords())
         sWMOAreaInfoByTripple[WMOAreaTableKey(entry->WMOID, entry->NameSetID, entry->WMOGroupID)] = entry;
+}
 
-    // error checks
-    if (bad_dbc_files.size() >= DBCFileCount)
+namespace
+{
+    /// A lookup table or correction that is built from the records of some files
+    struct DBCContainer
     {
-        TC_LOG_ERROR("misc", "Incorrect DataDir value in worldserver.conf or ALL required *.dbc files ({}) not found by path: {}dbc", DBCFileCount, dataPath);
+        void (*Rebuild)();
+        std::vector<std::string> Files;
+    };
+
+    // Later ones may use the result of earlier ones
+    std::vector<DBCContainer> const DBCContainers =
+    {
+        { &RebuildFacialHairMap,           { "CharacterFacialHairStyles.dbc" } },
+        { &RebuildCharSectionMap,          { "CharSections.dbc" } },
+        { &RebuildStartOutfitMap,          { "CharStartOutfit.dbc" } },
+        { &RebuildEmotesTextSoundMap,      { "EmotesTextSound.dbc" } },
+        { &RebuildFactionTeamMap,          { "Faction.dbc" } },
+        { &CorrectGameObjectDisplayInfo,   { "GameObjectDisplayInfo.dbc" } },
+        { &RebuildMapDifficultyMap,        { "MapDifficulty.dbc" } },
+        { [] { RebuildNameValidators(sNamesProfanityStore, NamesProfaneValidators); }, { "NamesProfanity.dbc" } },
+        { [] { RebuildNameValidators(sNamesReservedStore, NamesReservedValidators); }, { "NamesReserved.dbc" } },
+        { &RebuildSkillRaceClassInfoMap,   { "SkillRaceClassInfo.dbc", "SkillLine.dbc" } },
+        { &RebuildSkillLineAbilityMaps,    { "SkillLineAbility.dbc", "Spell.dbc", "CreatureFamily.dbc" } },
+        { &RebuildSpellDifficultySearcher, { "SpellDifficulty.dbc", "Spell.dbc" } },
+        { &RebuildTalentMaps,              { "Talent.dbc", "TalentTab.dbc" } },
+        { &RebuildTaxiPaths,               { "TaxiPath.dbc", "TaxiPathNode.dbc" } },
+        { &RebuildTaxiMasks,               { "TaxiNodes.dbc", "TaxiPath.dbc", "Spell.dbc" } },
+        { &RebuildWMOAreaMap,              { "WMOAreaTable.dbc" } }
+    };
+}
+
+void RebuildDBCContainers(std::set<std::string> const& changedFiles)
+{
+    for (DBCContainer const& container : DBCContainers)
+        if (std::ranges::any_of(container.Files, [&](std::string const& file) { return changedFiles.contains(file); }))
+            container.Rebuild();
+}
+
+// playercreateinfo_item can take items out of an outfit, that has to survive a new version of the file
+static void MergeStartOutfits(DBCStorageBase const& fresh, DBCStorageChanges const& changes)
+{
+    std::multimap<uint32, int32> removedItems;
+    for (uint32 id = 0; id < sCharStartOutfitStore.GetNumRows(); ++id)
+        if (CharStartOutfitEntry const* outfit = sCharStartOutfitStore.LookupEntry(id))
+            for (uint8 slot = 0; slot < MAX_OUTFIT_ITEMS; ++slot)
+                if (int32 const item = sCharStartOutfitStore.LookupOriginal(id)->ItemID[slot]; item && !outfit->ItemID[slot])
+                    removedItems.emplace(GetStartOutfitKey(outfit), item);
+
+    sCharStartOutfitStore.Merge(fresh, changes, DBCMergeMode::Overwrite);
+
+    for (std::vector<uint32> const* ids : { &changes.Changed, &changes.Added })
+    {
+        for (uint32 id : *ids)
+        {
+            CharStartOutfitEntry* outfit = const_cast<CharStartOutfitEntry*>(sCharStartOutfitStore.LookupEntry(id));
+            for (auto const& [key, item] : Trinity::Containers::MapEqualRange(removedItems, GetStartOutfitKey(outfit)))
+                if (int32* slot = std::find(outfit->ItemID, outfit->ItemID + MAX_OUTFIT_ITEMS, item); slot != outfit->ItemID + MAX_OUTFIT_ITEMS)
+                    *slot = 0;
+        }
+    }
+}
+
+void MergeDBCFile(DBCFileInfo const& file, DBCStorageBase const& fresh, DBCStorageChanges const& changes)
+{
+    if (file.Store == &sCharStartOutfitStore)
+        MergeStartOutfits(fresh, changes);
+    // Flying players and transports finish the path they have, a mix of old and new nodes could send them anywhere
+    else if (file.Store == &sTaxiPathNodeStore)
+        file.Store->Merge(fresh, changes, DBCMergeMode::Replace);
+    else
+        file.Store->Merge(fresh, changes, DBCMergeMode::Overwrite);
+
+    if (file.Store == &sTaxiNodesStore)
+        ResizeTaxiMasks();
+}
+
+static void CheckDBCFiles(std::vector<std::string> const& problems, std::string const& dataPath)
+{
+    std::size_t const fileCount = GetDBCFiles().size();
+    if (problems.size() >= fileCount)
+    {
+        TC_LOG_ERROR("misc", "Incorrect DataDir value in worldserver.conf or ALL required *.dbc files ({}) not found by path: {}dbc", fileCount, dataPath);
         exit(1);
     }
-    else if (!bad_dbc_files.empty())
+
+    if (!problems.empty())
     {
         std::string str;
-        for (StoreProblemList::iterator i = bad_dbc_files.begin(); i != bad_dbc_files.end(); ++i)
-            str += *i + "\n";
+        for (std::string const& problem : problems)
+            str += problem + "\n";
 
-        TC_LOG_ERROR("misc", "Some required *.dbc files ({} from {}) not found or not compatible:\n{}", (uint32)bad_dbc_files.size(), DBCFileCount, str);
+        TC_LOG_ERROR("misc", "Some required *.dbc files ({} from {}) not found or not compatible:\n{}", problems.size(), fileCount, str);
         exit(1);
     }
 
     // Check loaded DBC files proper version
-    if (!sAreaTableStore.LookupEntry(4987)         ||       // last area added in 3.3.5a
-        !sCharTitlesStore.LookupEntry(177)         ||       // last char title added in 3.3.5a
-        !sGemPropertiesStore.LookupEntry(1629)     ||       // last gem property added in 3.3.5a
-        !sItemStore.LookupEntry(56806)             ||       // last client known item added in 3.3.5a
-        !sItemExtendedCostStore.LookupEntry(2997)  ||       // last item extended cost added in 3.3.5a
-        !sMapStore.LookupEntry(724)                ||       // last map added in 3.3.5a
-        !sSpellStore.LookupEntry(80864)            )        // last added spell in 3.3.5a
+    for (DBCFileInfo const& file : GetDBCFiles())
     {
-        TC_LOG_ERROR("misc", "You have _outdated_ DBC files. Please extract correct versions from current using client.");
-        exit(1);
+        if (file.RequiredId && !file.Store->HasEntry(file.RequiredId))
+        {
+            TC_LOG_ERROR("misc", "You have _outdated_ DBC files. Please extract correct versions from current using client. ({} has no record {})", file.Name, file.RequiredId);
+            exit(1);
+        }
+    }
+}
+
+void LoadDBCStores(const std::string& dataPath)
+{
+    uint32 oldMSTime = getMSTime();
+
+    std::vector<std::string> problems;
+    std::set<std::string> fileNames;
+    for (DBCFileInfo const& file : GetDBCFiles())
+    {
+        // compatibility format and C++ structure sizes
+        uint32 const formatSize = DBCFileLoader::GetFormatRecordSize(file.Store->GetFormat());
+        ASSERT(formatSize == file.Store->GetRecordSize(), "Size of '%s' set by format string (%u) not equal size of C++ structure (%u).",
+            file.Name, formatSize, file.Store->GetRecordSize());
+
+        std::string error;
+        if (!LoadDBCFile(file, *file.Store, dataPath, error))
+            problems.push_back(std::string(file.Name) + ": " + error);
+        else if (file.IsEditedByServer)
+            file.Store->KeepOriginals();
+
+        fileNames.insert(file.Name);
     }
 
-    TC_LOG_INFO("server.loading", ">> Initialized {} data stores in {} ms", DBCFileCount, GetMSTimeDiffToNow(oldMSTime));
+    CheckDBCFiles(problems, dataPath);
 
+    for (PvPDifficultyEntry const* entry : sPvPDifficultyStore)
+        ASSERT(entry->RangeIndex < MAX_BATTLEGROUND_BRACKETS, "PvpDifficulty bracket (%d) exceeded max allowed value (%d)", entry->RangeIndex, MAX_BATTLEGROUND_BRACKETS);
+
+    ResizeTaxiMasks();
+    RebuildDBCContainers(fileNames);
+
+    TC_LOG_INFO("server.loading", ">> Initialized {} data stores in {} ms", GetDBCFiles().size(), GetMSTimeDiffToNow(oldMSTime));
 }
 
 SimpleFactionsList const* GetFactionTeamList(uint32 faction)

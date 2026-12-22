@@ -35,7 +35,7 @@ enum Points
 };
 
 EscortAI::EscortAI(Creature* creature) : ScriptedAI(creature), _pauseTimer(2500ms), _playerCheckTimer(1000), _escortState(STATE_ESCORT_NONE), _maxPlayerDistance(DEFAULT_MAX_PLAYER_DISTANCE),
-    _escortQuest(nullptr), _activeAttacker(true), _instantRespawn(false), _returnToStart(false), _despawnAtEnd(true), _despawnAtFar(true),
+    _escortQuestId(0), _activeAttacker(true), _instantRespawn(false), _returnToStart(false), _despawnAtEnd(true), _despawnAtFar(true),
     _hasImmuneToNPCFlags(false), _started(false), _ended(false), _resume(false)
 {
 }
@@ -53,7 +53,7 @@ void EscortAI::MoveInLineOfSight(Unit* who)
 
 void EscortAI::JustDied(Unit* /*killer*/)
 {
-    if (!HasEscortState(STATE_ESCORT_ESCORTING) || !_playerGUID || !_escortQuest)
+    if (!HasEscortState(STATE_ESCORT_ESCORTING) || !_playerGUID || !_escortQuestId)
         return;
 
     if (Player* player = GetPlayerForEscort())
@@ -64,11 +64,11 @@ void EscortAI::JustDied(Unit* /*killer*/)
             {
                 if (Player* member = groupRef->GetSource())
                     if (member->IsInMap(player))
-                        member->FailQuest(_escortQuest->GetQuestId());
+                        member->FailQuest(_escortQuestId);
             }
         }
         else
-            player->FailQuest(_escortQuest->GetQuestId());
+            player->FailQuest(_escortQuestId);
     }
 }
 
@@ -332,7 +332,7 @@ void EscortAI::Start(bool isActiveAttacker /* = true*/, ObjectGuid playerGUID /*
     // set variables
     _activeAttacker = isActiveAttacker;
     _playerGUID = playerGUID;
-    _escortQuest = quest;
+    _escortQuestId = quest ? quest->GetQuestId() : 0;
     _instantRespawn = instantRespawn;
     _returnToStart = canLoopPath;
 

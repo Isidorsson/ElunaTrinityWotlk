@@ -167,13 +167,13 @@ bool readCamera(M2Camera const* cam, uint32 buffSize, M2Header const* header, Ci
         }
     }
 
-    sFlyByCameraStore[dbcentry->ID] = cameras;
+    // a running cinematic points to this vector, so a reload has to assign a new content to it
+    sFlyByCameraStore[dbcentry->ID] = std::move(cameras);
     return true;
 }
 
 void LoadM2Cameras(std::string const& dataPath)
 {
-    sFlyByCameraStore.clear();
     TC_LOG_INFO("server.loading", ">> Loading Cinematic Camera files");
 
     uint32 oldMSTime = getMSTime();

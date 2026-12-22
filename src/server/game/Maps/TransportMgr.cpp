@@ -96,13 +96,15 @@ void TransportMgr::LoadTransportTemplates()
 
 void TransportMgr::LoadTransportAnimationAndRotation()
 {
-    for (uint32 i = 0; i < sTransportAnimationStore.GetNumRows(); ++i)
-        if (TransportAnimationEntry const* anim = sTransportAnimationStore.LookupEntry(i))
-            AddPathNodeToTransport(anim->TransportID, anim->TimeIndex, anim);
+    // need for reload case, spawned gameobjects point to the animations
+    for (auto& [transportEntry, animation] : _transportAnimations)
+        animation = TransportAnimation();
 
-    for (uint32 i = 0; i < sTransportRotationStore.GetNumRows(); ++i)
-        if (TransportRotationEntry const* rot = sTransportRotationStore.LookupEntry(i))
-            AddPathRotationToTransport(rot->GameObjectsID, rot->TimeIndex, rot);
+    for (TransportAnimationEntry const* anim : sTransportAnimationStore.GetCurrentRecords())
+        AddPathNodeToTransport(anim->TransportID, anim->TimeIndex, anim);
+
+    for (TransportRotationEntry const* rot : sTransportRotationStore.GetCurrentRecords())
+        AddPathRotationToTransport(rot->GameObjectsID, rot->TimeIndex, rot);
 }
 
 class SplineRawInitializer

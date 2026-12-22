@@ -841,6 +841,9 @@ ConditionMgr::ConditionMgr() { }
 ConditionMgr::~ConditionMgr()
 {
     Clean();
+
+    for (Condition* condition : RetiredConditions)
+        delete condition;
 }
 
 uint32 ConditionMgr::GetSearcherTypeMaskForConditionList(ConditionContainer const& conditions) const
@@ -864,8 +867,11 @@ uint32 ConditionMgr::GetSearcherTypeMaskForConditionList(ConditionContainer cons
         if ((*i)->ReferenceId) // handle reference
         {
             ConditionReferenceContainer::const_iterator ref = ConditionReferenceStore.find((*i)->ReferenceId);
-            ASSERT(ref != ConditionReferenceStore.end() && "ConditionMgr::GetSearcherTypeMaskForConditionList - incorrect reference");
-            elseGroupSearcherTypeMasks[(*i)->ElseGroup] &= GetSearcherTypeMaskForConditionList((*ref).second);
+            // LoadConditions has reported it
+            if (ref == ConditionReferenceStore.end())
+                elseGroupSearcherTypeMasks[(*i)->ElseGroup] = 0;
+            else
+                elseGroupSearcherTypeMasks[(*i)->ElseGroup] &= GetSearcherTypeMaskForConditionList((*ref).second);
         }
         else // handle normal condition
         {
@@ -1177,6 +1183,7 @@ void ConditionMgr::LoadConditions(bool isReload)
                 continue;
             }
             cond->ReferenceId = uint32(abs(iConditionTypeOrReference));
+            MissingReferences.insert(cond->ReferenceId);
 
             char const* rowType = "reference template";
             if (iSourceTypeOrReferenceId >= 0)
@@ -1351,6 +1358,10 @@ void ConditionMgr::LoadConditions(bool isReload)
         ++count;
     }
     while (result->NextRow());
+
+    std::erase_if(MissingReferences, [this](uint32 referenceId) { return ConditionReferenceStore.contains(referenceId); });
+    for (uint32 referenceId : MissingReferences)
+        TC_LOG_ERROR("sql.sql", "Condition reference -{} is used in `condition` table, but it has no valid row.", referenceId);
 
     TC_LOG_INFO("server.loading", ">> Loaded {} conditions in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
 }
@@ -2484,6 +2495,7 @@ void ConditionMgr::Clean()
             delete *it;
 
     ConditionReferenceStore.clear();
+    MissingReferences.clear();
 
     for (uint32 i = 0; i < CONDITION_SOURCE_TYPE_MAX; ++i)
     {
@@ -2523,9 +2535,7 @@ void ConditionMgr::Clean()
 
     NpcVendorConditionContainerStore.clear();
 
-    // this is a BIG hack, feel free to fix it if you can figure out the ConditionMgr ;)
-    for (std::vector<Condition*>::const_iterator itr = AllocatedMemoryStore.begin(); itr != AllocatedMemoryStore.end(); ++itr)
-        delete *itr;
-
+    // The loot of corpses, chests and items that are still in the world points to these, so they stay allocated
+    RetiredConditions.insert(RetiredConditions.end(), AllocatedMemoryStore.begin(), AllocatedMemoryStore.end());
     AllocatedMemoryStore.clear();
 }

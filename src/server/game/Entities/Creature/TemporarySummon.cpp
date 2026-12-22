@@ -183,20 +183,12 @@ void TempSummon::InitStats(uint32 duration)
     if (m_type == TEMPSUMMON_MANUAL_DESPAWN)
         m_type = (duration == 0) ? TEMPSUMMON_DEAD_DESPAWN : TEMPSUMMON_TIMED_DESPAWN;
 
-    Unit* owner = GetSummonerUnit();
-
-    if (owner && IsTrigger() && m_spells[0])
-    {
-        SetFaction(owner->GetFaction());
-        SetLevel(owner->GetLevel());
-        if (owner->GetTypeId() == TYPEID_PLAYER)
-            m_ControlledByPlayer = true;
-    }
+    InitSummonerValues();
 
     if (!m_Properties)
         return;
 
-    if (owner)
+    if (Unit* owner = GetSummonerUnit())
     {
         std::ptrdiff_t slot = m_Properties->Slot;
         if (slot != 0)
@@ -210,6 +202,22 @@ void TempSummon::InitStats(uint32 duration)
             owner->m_SummonSlot[slot] = GetGUID();
         }
     }
+}
+
+void TempSummon::InitSummonerValues()
+{
+    Unit* owner = GetSummonerUnit();
+
+    if (owner && IsTrigger() && m_spells[0])
+    {
+        SetFaction(owner->GetFaction());
+        SetLevel(owner->GetLevel());
+        if (owner->GetTypeId() == TYPEID_PLAYER)
+            m_ControlledByPlayer = true;
+    }
+
+    if (!m_Properties)
+        return;
 
     if (m_Properties->Faction)
         SetFaction(m_Properties->Faction);

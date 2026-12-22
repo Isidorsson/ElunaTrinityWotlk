@@ -181,9 +181,9 @@ float UnitAI::DoGetSpellMaxRange(uint32 spellId, bool positive)
 
 void UnitAI::FillAISpellInfo()
 {
-    AISpellInfo = new AISpellInfoType[sSpellMgr->GetSpellInfoStoreSize()];
+    AISpellInfoType* spellInfos = new AISpellInfoType[sSpellMgr->GetSpellInfoStoreSize()];
 
-    AISpellInfoType* AIInfo = AISpellInfo;
+    AISpellInfoType* AIInfo = spellInfos;
     for (uint32 i = 0; i < sSpellMgr->GetSpellInfoStoreSize(); ++i, ++AIInfo)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(i);
@@ -224,6 +224,8 @@ void UnitAI::FillAISpellInfo()
         AIInfo->realCooldown = spellInfo->RecoveryTime + spellInfo->StartRecoveryTime;
         AIInfo->maxRange = spellInfo->GetMaxRange(false) * 3 / 4;
     }
+
+    delete[] std::exchange(AISpellInfo, spellInfos);
 }
 
 Unit* UnitAI::FinalizeTargetSelection(std::list<Unit*>& targetList, SelectTargetMethod targetType)

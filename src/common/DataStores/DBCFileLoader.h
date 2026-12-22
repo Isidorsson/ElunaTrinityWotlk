@@ -21,6 +21,9 @@
 #include "Define.h"
 #include "Errors.h"
 #include "Utilities/ByteConverter.h"
+#include <memory>
+#include <string>
+#include <vector>
 
 enum DbcFieldFormat
 {
@@ -37,13 +40,25 @@ enum DbcFieldFormat
     FT_SQL_ABSENT = 'a'                                     //Used in sql format to mark column absent in sql dbc
 };
 
+/// In both modes every value the format uses can be read safely afterwards
+enum class DBCLoadMode
+{
+    Tolerant,                                               // takes every file that can be used
+    Strict                                                  // refuses what looks damaged or not completely written
+};
+
 class TC_COMMON_API DBCFileLoader
 {
     public:
         DBCFileLoader();
         ~DBCFileLoader();
 
-        bool Load(const char *filename, const char *fmt);
+        /// Loaded ids stay below this. The index has one entry more than the largest id, so 0xFFFFFFFF never fits.
+        /// Item ids of the client have 24 bits, a larger id is taken for damage in strict mode.
+        static constexpr uint32 GetIdLimit(DBCLoadMode mode) { return mode == DBCLoadMode::Strict ? 0x1000000 : 0xFFFFFFFF; }
+
+        /// On failure the reason goes to error and nothing stays loaded.
+        bool Load(char const* filename, char const* fmt, DBCLoadMode mode = DBCLoadMode::Tolerant, std::string* error = nullptr);
 
         class Record
         {
@@ -92,18 +107,26 @@ class TC_COMMON_API DBCFileLoader
         uint32 GetNumRows() const { return recordCount; }
         uint32 GetRowSize() const { return recordSize; }
         uint32 GetCols() const { return fieldCount; }
-        uint32 GetOffset(size_t id) const { return (fieldsOffset != nullptr && id < fieldCount) ? fieldsOffset[id] : 0; }
+        uint32 GetOffset(size_t id) const { return id < fieldsOffset.size() ? fieldsOffset[id] : 0; }
         bool IsLoaded() const { return data != nullptr; }
         char* AutoProduceData(char const* fmt, uint32& count, char**& indexTable);
-        char* AutoProduceStrings(char const* fmt, char* dataTable);
+        /// Fills the empty strings of the first "rows" records in dataTable
+        char* AutoProduceStrings(char const* fmt, char* dataTable, uint32 rows);
         static uint32 GetFormatRecordSize(const char * format, int32 * index_pos = nullptr);
     private:
+        std::string ReadFile(char const* filename);
+        std::string ParseHeader(char const* fmt, DBCLoadMode mode);
+        std::string CheckRecords(char const* fmt, DBCLoadMode mode);
+        uint32 GetTerminatedStringSize() const;
+        void Clear();
 
         uint32 recordSize;
         uint32 recordCount;
         uint32 fieldCount;
         uint32 stringSize;
-        uint32 *fieldsOffset;
+        std::vector<uint32> fieldsOffset;
+        std::unique_ptr<unsigned char[]> file;
+        std::size_t fileSize;
         unsigned char *data;
         unsigned char *stringTable;
 

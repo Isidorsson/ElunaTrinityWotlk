@@ -68,6 +68,30 @@ void Bag::RemoveFromWorld()
     Item::RemoveFromWorld();
 }
 
+bool Bag::SyncWithTemplate()
+{
+    bool const changed = Item::SyncWithTemplate();
+
+    ItemTemplate const* itemTemplate = GetTemplate();
+    if (!itemTemplate || IsWrapped())
+        return changed;
+
+    uint32 const size = std::max(itemTemplate->GetContainerSlots(), GetOccupiedSize());
+    if (size != GetBagSize())
+        SetBagSize(size);
+
+    return changed;
+}
+
+uint32 Bag::GetOccupiedSize() const
+{
+    uint32 size = GetBagSize();
+    while (size > 0 && !m_bagslot[size - 1])
+        --size;
+
+    return size;
+}
+
 bool Bag::Create(ObjectGuid::LowType guidlow, uint32 itemid, Player const* owner)
 {
     ItemTemplate const* itemProto = sObjectMgr->GetItemTemplate(itemid);

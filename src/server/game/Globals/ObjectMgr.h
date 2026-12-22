@@ -549,6 +549,17 @@ typedef std::map<TempSummonGroupKey, std::vector<TempSummonData>> TempSummonData
 typedef std::unordered_map<uint32, CreatureLocale> CreatureLocaleContainer;
 typedef std::unordered_map<uint32, GameObjectLocale> GameObjectLocaleContainer;
 typedef std::unordered_map<uint32, ItemTemplate> ItemTemplateContainer;
+
+/// Hashes of what an ItemTemplate was made from. Templates themselves can not be compared to find edits,
+/// validation rolls dice (GetItemEnchantMod, SpellEffectInfo::CalcValue) and may change its mind about the same row.
+struct ItemTemplateSource
+{
+    std::size_t Row = 0;                                    // all columns
+    std::size_t DbcColumns = 0;                             // the columns Item.dbc decides (DBC.EnforceItemAttributes)
+    std::size_t Records = 0;                                // DBC records and spells that validation looks up
+
+    bool operator==(ItemTemplateSource const&) const = default;
+};
 typedef std::unordered_map<uint32, ItemLocale> ItemLocaleContainer;
 typedef std::unordered_map<uint32, ItemSetNameLocale> ItemSetNameLocaleContainer;
 typedef std::unordered_map<uint32, QuestLocale> QuestLocaleContainer;
@@ -980,6 +991,20 @@ class TC_GAME_API ObjectMgr
         CreatureMovementData const* GetCreatureMovementOverride(ObjectGuid::LowType spawnId) const;
         ItemTemplate const* GetItemTemplate(uint32 entry) const;
         ItemTemplateContainer const& GetItemTemplateStore() const { return _itemTemplateStore; }
+
+        /// All rows of item_template, with the columns in the order the next two functions expect.
+        static QueryResult QueryItemTemplates();
+        /// Fills a template from a row and corrects invalid values. Does not touch the store.
+        void ReadItemTemplate(Field* fields, ItemTemplate& itemTemplate);
+        static ItemTemplateSource GetItemTemplateSource(Field* fields);
+
+        /// Returns nullptr for templates that had no row at the last load.
+        ItemTemplateSource const* GetItemTemplateSource(uint32 entry) const;
+        std::unordered_map<uint32, ItemTemplateSource> const& GetItemTemplateSources() const { return _itemTemplateSources; }
+        void ForgetItemTemplateSource(uint32 entry) { _itemTemplateSources.erase(entry); }
+
+        /// Adds the template or replaces the values at its old address, and rebuilds its query packets.
+        void OverwriteItemTemplate(ItemTemplate&& itemTemplate, ItemTemplateSource const& source);
 
         uint32 GetModelForTotem(SummonSlot totemSlot, Races race) const;
 
@@ -1690,7 +1715,10 @@ class TC_GAME_API ObjectMgr
         TempSummonDataContainer _tempSummonDataStore;
 
         BroadcastTextContainer _broadcastTextStore;
+        void CheckItemTemplate(ItemTemplate& itemTemplate);
+
         ItemTemplateContainer _itemTemplateStore;
+        std::unordered_map<uint32, ItemTemplateSource> _itemTemplateSources;
         ItemLocaleContainer _itemLocaleStore;
         ItemSetNameLocaleContainer _itemSetNameLocaleStore;
         QuestLocaleContainer _questLocaleStore;

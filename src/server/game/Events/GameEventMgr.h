@@ -126,6 +126,16 @@ class TC_GAME_API GameEventMgr
         void HandleQuestComplete(uint32 quest_id);  // called on world event type quest completions
         uint32 GetNPCFlag(Creature* cr);
 
+        /// Sets the event ids of seasonal quests, they are lost when the quests are loaded again.
+        void LoadSeasonalQuestRelations();
+
+        // The following put back what active events added to a store of ObjectMgr.
+        // Call them only right after that store was loaded again, or everything is in it twice.
+
+        void ReapplyVendorItems();
+        void ReapplyCreatureQuestStarters();
+        void ReapplyGameObjectQuestStarters();
+
     private:
         void SendWorldStateUpdate(Player* player, uint16 event_id);
         void AddActiveEvent(uint16 event_id) { m_ActiveEvents.insert(event_id); }
