@@ -103,6 +103,7 @@ class spell_wayfarer_heroic_charge_aura : public AuraScript
     // The text of the spell has these numbers too
     static constexpr float DAMAGE_PER_LEVEL = 20.0f;
     static constexpr float DAMAGE_PER_ATTACK_POWER = 2.0f;
+    static constexpr float DAMAGE_PER_SPELL_POWER = 2.0f;
 
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
@@ -121,7 +122,8 @@ class spell_wayfarer_heroic_charge_aura : public AuraScript
         if (target->IsAlive() && longest > 0 && (how == AURA_REMOVE_BY_EXPIRE || how == AURA_REMOVE_BY_CANCEL))
         {
             float const gathered = how == AURA_REMOVE_BY_EXPIRE ? 1.0f : std::clamp(1.0f - float(GetDuration()) / longest, 0.0f, 1.0f);
-            float const full = caster->GetLevel() * DAMAGE_PER_LEVEL + caster->GetTotalAttackPowerValue(BASE_ATTACK) * DAMAGE_PER_ATTACK_POWER;
+            float const full = caster->GetLevel() * DAMAGE_PER_LEVEL + caster->GetTotalAttackPowerValue(BASE_ATTACK) * DAMAGE_PER_ATTACK_POWER
+                + caster->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_HOLY) * DAMAGE_PER_SPELL_POWER;
             int32 const damage = int32(full * gathered * effect->GetAmount() / 100.0f);
             if (damage > 0)
                 caster->CastSpell(target, SPELL_WAYFARER_HEROIC_CHARGE_BLAST, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(damage));
@@ -162,7 +164,7 @@ class spell_wayfarer_living_wall : public AuraScript
 {
     PrepareAuraScript(spell_wayfarer_living_wall);
 
-    static constexpr int32 PART_OF_HEALTH = 12;     // percent; the text of the spell has it too
+    static constexpr int32 PART_OF_HEALTH = 15;     // percent; the text of the spell has it too
 
     void CalcAmount(AuraEffect const* /*effect*/, int32& amount, bool& canBeRecalculated)
     {
