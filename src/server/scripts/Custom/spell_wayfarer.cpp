@@ -157,6 +157,49 @@ class spell_wayfarer_against_the_odds : public AuraScript
     }
 };
 
+// 81125 - Living Wall: absorbs a part of the maximum health
+class spell_wayfarer_living_wall : public AuraScript
+{
+    PrepareAuraScript(spell_wayfarer_living_wall);
+
+    static constexpr int32 PART_OF_HEALTH = 12;     // percent; the text of the spell has it too
+
+    void CalcAmount(AuraEffect const* /*effect*/, int32& amount, bool& canBeRecalculated)
+    {
+        canBeRecalculated = false;
+        if (Unit* caster = GetCaster())
+            amount = int32(caster->CountPctFromMaxHealth(PART_OF_HEALTH));
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_wayfarer_living_wall::CalcAmount, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB);
+    }
+};
+
+// 81143 - Mind Ward: absorbs more with level, attack power and spell power
+class spell_wayfarer_mind_ward : public AuraScript
+{
+    PrepareAuraScript(spell_wayfarer_mind_ward);
+
+    static constexpr float PER_LEVEL = 6.0f;
+    static constexpr float PER_ATTACK_POWER = 0.3f;
+    static constexpr float PER_SPELL_POWER = 0.5f;
+
+    void CalcAmount(AuraEffect const* /*effect*/, int32& amount, bool& canBeRecalculated)
+    {
+        canBeRecalculated = false;
+        if (Unit* caster = GetCaster())
+            amount += int32(caster->GetLevel() * PER_LEVEL + caster->GetTotalAttackPowerValue(BASE_ATTACK) * PER_ATTACK_POWER
+                + caster->SpellBaseDamageBonusDone(GetSpellInfo()->GetSchoolMask()) * PER_SPELL_POWER);
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_wayfarer_mind_ward::CalcAmount, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB);
+    }
+};
+
 // Teaches the abilities that have a level, at that level: every ability of the Wayfarer skill that is not a talent and not
 // known from the start. The levels are in the spell records. A new ability goes on the first free button of the main bar.
 class wayfarer_learning : public PlayerScript
@@ -218,4 +261,6 @@ void AddSC_wayfarer_spell_scripts()
     RegisterSpellScript(spell_wayfarer_sidestep);
     RegisterSpellAndAuraScriptPair(spell_wayfarer_heroic_charge, spell_wayfarer_heroic_charge_aura);
     RegisterSpellScript(spell_wayfarer_against_the_odds);
+    RegisterSpellScript(spell_wayfarer_living_wall);
+    RegisterSpellScript(spell_wayfarer_mind_ward);
 }
