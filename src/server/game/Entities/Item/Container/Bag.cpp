@@ -117,7 +117,7 @@ bool Bag::Create(ObjectGuid::LowType guidlow, uint32 itemid, Player const* owner
     // Setting the number of Slots the Container has
     SetBagSize(itemProto->GetContainerSlots());
 
-    // Cleaning 20 slots
+    // Cleaning all slots
     for (uint8 i = 0; i < MAX_BAG_SIZE; ++i)
     {
         SetSlot(i, ObjectGuid::Empty);

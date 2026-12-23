@@ -80,6 +80,11 @@ class RBACData;
 
 namespace WorldPackets
 {
+    namespace AccountBank
+    {
+        class Request;
+    }
+
     namespace AreaTrigger
     {
         class AreaTrigger;
@@ -185,6 +190,11 @@ namespace WorldPackets
         class AttackSwing;
         class AttackStop;
         class SetSheathed;
+    }
+
+    namespace DigitalStorage
+    {
+        class Request;
     }
 
     namespace Duel
@@ -1022,6 +1032,9 @@ class TC_GAME_API WorldSession
         void HandleAutoBankItemOpcode(WorldPackets::Bank::AutoBankItem& packet);
         void HandleAutoStoreBankItemOpcode(WorldPackets::Bank::AutoStoreBankItem& packet);
         void HandleBuyBankSlotOpcode(WorldPackets::Bank::BuyBankSlot& buyBankSlot);
+
+        void HandleDigitalStorageOpcode(WorldPackets::DigitalStorage::Request& request);
+        void HandleAccountBankOpcode(WorldPackets::AccountBank::Request& request);
 
         void HandleGetMailList(WorldPackets::Mail::MailGetList& getList);
         void HandleSendMail(WorldPackets::Mail::SendMail& sendMail);

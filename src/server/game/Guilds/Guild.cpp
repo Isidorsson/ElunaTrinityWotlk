@@ -98,7 +98,8 @@ char const* GetGuildEventString(GuildEvents event)
 inline uint32 GetGuildBankTabPrice(uint8 tabId)
 {
     // these prices are in gold units, not copper
-    static uint32 const tabPrices[GUILD_BANK_MAX_TABS] = { 100, 250, 500, 1000, 2500, 5000 };
+    static uint32 const tabPrices[] = { 100, 250, 500, 1000, 2500, 5000, 5000, 5000, 5000, 5000, 5000, 5000 };
+    static_assert(std::size(tabPrices) == GUILD_BANK_MAX_TABS, "Every guild bank tab needs a price");
     ASSERT(tabId < GUILD_BANK_MAX_TABS);
 
     return tabPrices[tabId];
@@ -617,13 +618,13 @@ bool Guild::Member::LoadFromDB(Field* fields)
     for (uint8 i = 0; i <= GUILD_BANK_MAX_TABS; ++i)
         m_bankWithdraw[i] = fields[5 + i].GetUInt32();
 
-    SetStats(fields[12].GetString(),
-             fields[13].GetUInt8(),                         // characters.level
-             fields[14].GetUInt8(),                         // characters.class
-             fields[15].GetUInt8(),                         // characters.gender
-             fields[16].GetUInt16(),                        // characters.zone
-             fields[17].GetUInt32());                       // characters.account
-    m_logoutTime = fields[18].GetUInt32();                  // characters.logout_time
+    SetStats(fields[18].GetString(),
+             fields[19].GetUInt8(),                         // characters.level
+             fields[20].GetUInt8(),                         // characters.class
+             fields[21].GetUInt8(),                         // characters.gender
+             fields[22].GetUInt16(),                        // characters.zone
+             fields[23].GetUInt32());                       // characters.account
+    m_logoutTime = fields[24].GetUInt32();                  // characters.logout_time
 
     if (!CheckStats())
         return false;

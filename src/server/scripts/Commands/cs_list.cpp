@@ -217,6 +217,51 @@ public:
                 count = 0;
         }
 
+        // digital storage case
+        uint32 storedCount = 0;
+
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_DIGITAL_STORAGE_COUNT_ITEM);
+        stmt->setUInt32(0, itemId);
+        result = CharacterDatabase.Query(stmt);
+
+        if (result)
+            storedCount = (*result)[0].GetUInt64();
+
+        if (count > 0)
+        {
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_DIGITAL_STORAGE_ITEM_BY_ENTRY);
+            stmt->setUInt32(0, itemId);
+            stmt->setUInt32(1, count);
+            result = CharacterDatabase.Query(stmt);
+        }
+        else
+            result = PreparedQueryResult(nullptr);
+
+        if (result)
+        {
+            do
+            {
+                Field* fields           = result->Fetch();
+                ObjectGuid itemGuid     = ObjectGuid::Create<HighGuid::Item>(fields[0].GetUInt32());
+                ObjectGuid ownerGuid    = ObjectGuid::Create<HighGuid::Player>(fields[1].GetUInt32());
+                uint32 ownerAccountId   = fields[2].GetUInt32();
+                std::string ownerName   = fields[3].GetString();
+
+                // stacks are far larger than in the bags
+                std::string itemPos     = Trinity::StringFormat("[in digital storage, {} pieces]", fields[4].GetUInt32());
+
+                handler->PSendSysMessage(LANG_ITEMLIST_SLOT, itemGuid.ToString().c_str(), ownerName.c_str(), ownerGuid.ToString().c_str(), ownerAccountId, itemPos.c_str());
+            }
+            while (result->NextRow());
+
+            uint32 resultCount = uint32(result->GetRowCount());
+
+            if (count > resultCount)
+                count -= resultCount;
+            else
+                count = 0;
+        }
+
         // mail case
         uint32 mailCount = 0;
 
@@ -339,14 +384,16 @@ public:
                 count = 0;
         }
 
-        if (inventoryCount + mailCount + auctionCount + guildCount == 0)
+        if (inventoryCount + storedCount + mailCount + auctionCount + guildCount == 0)
         {
             handler->SendSysMessage(LANG_COMMAND_NOITEMFOUND);
             handler->SetSentErrorMessage(true);
             return false;
         }
 
-        handler->PSendSysMessage(LANG_COMMAND_LISTITEMMESSAGE, itemId, inventoryCount + mailCount + auctionCount + guildCount, inventoryCount, mailCount, auctionCount, guildCount);
+        handler->PSendSysMessage(LANG_COMMAND_LISTITEMMESSAGE, itemId, inventoryCount + storedCount + mailCount + auctionCount + guildCount, inventoryCount, mailCount, auctionCount, guildCount);
+        if (storedCount)
+            handler->PSendSysMessage("In digital storage: %u", storedCount);
 
         return true;
     }

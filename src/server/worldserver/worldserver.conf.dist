@@ -119,6 +119,9 @@ CharacterDatabaseInfo = "127.0.0.1;3306;trinity;trinity;characters"
 #        Description: The number of worker threads spawned to handle asynchronous (delayed) MySQL
 #                     statements. Each worker thread is mirrored with its own connection to the
 #                     MySQL server and their own thread on the MySQL server.
+#        Important:   Keep CharacterDatabase.WorkerThreads at 1. With more, a login can overtake the
+#                     save of the character that was online before, and load an account bank from
+#                     before its last change.
 #        Default:     1 - (LoginDatabase.WorkerThreads)
 #                     1 - (WorldDatabase.WorkerThreads)
 #                     1 - (CharacterDatabase.WorkerThreads)
@@ -3343,6 +3346,75 @@ Neutral.GuardsStayOut = 1
 #        Default:     10
 
 Neutral.MinFightLevel = 10
+
+#
+#    DigitalStorage.Enable
+#        Description: Characters have a storage for items besides their bags. It is always with
+#                     them, its items count as carried, and it takes items when the bags are full.
+#                     Needs a client that knows the storage.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, stored items are kept but cannot be reached)
+
+DigitalStorage.Enable = 1
+
+#
+#    DigitalStorage.InitialSlots
+#        Description: Number of stacks every character can store without paying.
+#        Default:     256
+
+DigitalStorage.InitialSlots = 256
+
+#
+#    DigitalStorage.MaximumSlots
+#        Description: Number of stacks up to which a character can expand the storage.
+#        Range:       1-65535
+#        Default:     10000
+
+DigitalStorage.MaximumSlots = 10000
+
+#
+#    DigitalStorage.UpgradeSlots
+#        Description: Number of stacks one expansion adds.
+#        Default:     256
+#                     0 - (Disabled, the storage cannot be expanded)
+
+DigitalStorage.UpgradeSlots = 256
+
+#
+#    DigitalStorage.UpgradeCost
+#        Description: Price of one expansion in copper.
+#        Default:     1000000 - (100 gold)
+
+DigitalStorage.UpgradeCost = 1000000
+
+#
+#    AccountBank.Enable
+#        Description: All characters of a game account share one bank, in place of a bank for each
+#                     character. What is in the bank of a character moves over at its next login.
+#                     Needs a client that knows this bank.
+#        Important:   Keep CharacterDatabase.WorkerThreads at 1, see there.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, every character has its own bank again. The items in the
+#                          account bank are kept but cannot be reached)
+
+AccountBank.Enable = 1
+
+#
+#    AccountBank.Crafting
+#        Description: Recipes of professions can use materials from the account bank, anywhere.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, only from the bags and the digital storage)
+
+AccountBank.Crafting = 1
+
+#
+#    AccountBank.ShareSoulbound
+#        Description: Every character of the account can take soulbound items out of the account bank.
+#        Default:     0 - (Disabled, only the character an item is bound to can take it. If that
+#                          character is deleted, its bound items are deleted too)
+#                     1 - (Enabled, the item is bound to the character that takes it)
+
+AccountBank.ShareSoulbound = 0
 
 #
 #    PvPToken.Enable

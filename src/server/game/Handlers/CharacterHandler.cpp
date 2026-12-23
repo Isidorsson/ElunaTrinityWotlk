@@ -214,6 +214,22 @@ bool LoginQueryHolder::Initialize()
     stmt->setUInt32(0, lowGuid);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS, stmt);
 
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_DIGITAL_STORAGE);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_DIGITAL_STORAGE_ITEMS);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_ITEMS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_DIGITAL_STORAGE_FAVORITES);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ACCOUNT_BANK_ITEMS);
+    stmt->setUInt32(0, m_accountId);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK, stmt);
+
     return res;
 }
 
@@ -1931,6 +1947,12 @@ void WorldSession::HandleCharRaceOrFactionChangeCallback(std::shared_ptr<WorldPa
                 uint32 item_horde = it->second;
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
+                stmt->setUInt32(0, (newTeam == ALLIANCE ? item_alliance : item_horde));
+                stmt->setUInt32(1, (newTeam == ALLIANCE ? item_horde : item_alliance));
+                stmt->setUInt32(2, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_DIGITAL_STORAGE_FACTION_CHANGE);
                 stmt->setUInt32(0, (newTeam == ALLIANCE ? item_alliance : item_horde));
                 stmt->setUInt32(1, (newTeam == ALLIANCE ? item_horde : item_alliance));
                 stmt->setUInt32(2, lowGuid);

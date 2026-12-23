@@ -16,6 +16,7 @@
  */
 
 #include "WorldSession.h"
+#include "AccountBank.h"
 #include "BankPackets.h"
 #include "Item.h"
 #include "DBCStores.h"
@@ -181,6 +182,7 @@ void WorldSession::HandleBuyBankSlotOpcode(WorldPackets::Bank::BuyBankSlot& buyB
 void WorldSession::SendShowBank(ObjectGuid guid)
 {
     m_currentBankerGUID = guid;
+    _player->GetAccountBank()->TakeOverOldBank();
 
     WorldPackets::Bank::ShowBank packet;
     packet.Banker = guid;

@@ -60,6 +60,8 @@ class Battleground;
 class CinematicMgr;
 class Channel;
 class Creature;
+class AccountBank;
+class DigitalStorage;
 class DynamicObject;
 class GameClient;
 class Group;
@@ -740,6 +742,10 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MONTHLY_QUEST_STATUS,
     PLAYER_LOGIN_QUERY_LOAD_CORPSE_LOCATION,
     PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS,
+    PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE,
+    PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_ITEMS,
+    PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES,
+    PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK,
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1216,6 +1222,8 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void TradeCancel(bool sendback, TradeStatus status = TRADE_STATUS_TRADE_CANCELED);
 
         CinematicMgr* GetCinematicMgr() const { return _cinematicMgr; }
+        DigitalStorage* GetDigitalStorage() const { return _digitalStorage; }
+        AccountBank* GetAccountBank() const { return _accountBank; }
 
         void UpdateEnchantTime(uint32 time);
         void UpdateSoulboundTradeItems();
@@ -1968,6 +1976,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void SendEquipmentSetList();
         void SetEquipmentSet(EquipmentSetInfo::EquipmentSetData const& eqset);
         void DeleteEquipmentSet(uint64 id);
+        bool IsInEquipmentSet(ObjectGuid itemGuid) const;
 
         void SendInitWorldStates(uint32 zoneId, uint32 areaId);
         void SendUpdateWorldState(uint32 variable, uint32 value) const;
@@ -2526,6 +2535,8 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         Item* _LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields);
 
         CinematicMgr* _cinematicMgr;
+        DigitalStorage* _digitalStorage;
+        AccountBank* _accountBank;
 
         GuidSet m_refundableItems;
         void SendRefundInfo(Item* item);

@@ -22,8 +22,10 @@
 #include "CellImpl.h"
 #include "Common.h"
 #include "ConditionMgr.h"
+#include "CraftingReagents.h"
 #include "Containers.h"
 #include "DatabaseEnv.h"
+#include "DigitalStorage.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
 #include "DynamicObject.h"
@@ -5093,7 +5095,7 @@ void Spell::TakeReagents()
         if (m_targets.GetItemTargetEntry() == itemid)
             m_targets.SetItemTarget(nullptr);
 
-        p_caster->DestroyItemCount(itemid, itemcount, true);
+        CraftingReagents::Take(p_caster, m_spellInfo, itemid, itemcount);
     }
 }
 
@@ -6812,7 +6814,7 @@ SpellCastResult Spell::CheckItems(uint32* param1 /*= nullptr*/, uint32* param2 /
                         }
                     }
                 }
-                if (!player->HasItemCount(itemid, itemcount))
+                if (!CraftingReagents::Has(player, m_spellInfo, itemid, itemcount))
                 {
                     if (param1)
                         *param1 = itemid;
@@ -6861,8 +6863,12 @@ SpellCastResult Spell::CheckItems(uint32* param1 /*= nullptr*/, uint32* param2 /
                     if (spellEffectInfo.IsEffect(SPELL_EFFECT_CREATE_ITEM_2))
                         if (target->ToPlayer()->GetFreeInventorySpace() == 0)
                         {
-                            player->SendEquipError(EQUIP_ERR_INV_FULL, nullptr, nullptr, spellEffectInfo.ItemType);
-                            return SPELL_FAILED_DONT_REPORT;
+                            ItemTemplate const* createdItem = sObjectMgr->GetItemTemplate(spellEffectInfo.ItemType);
+                            if (!createdItem || !target->ToPlayer()->GetDigitalStorage()->MakeRoom(createdItem, 1, m_CastItem, false))
+                            {
+                                player->SendEquipError(EQUIP_ERR_INV_FULL, nullptr, nullptr, spellEffectInfo.ItemType);
+                                return SPELL_FAILED_DONT_REPORT;
+                            }
                         }
 
                     if (spellEffectInfo.ItemType)
@@ -6911,6 +6917,8 @@ SpellCastResult Spell::CheckItems(uint32* param1 /*= nullptr*/, uint32* param2 /
                     // do not allow to enchant vellum from scroll made by vellum-prevent exploit
                     if (m_CastItem && m_CastItem->GetTemplate()->HasFlag(ITEM_FLAG_NO_REAGENT_COST))
                         return SPELL_FAILED_TOTEM_CATEGORY;
+                    // making room for the scroll must not take the vellum away
+                    DigitalStorage::KeepInBags keepInBags(*player->GetDigitalStorage(), m_targets.GetItemTarget());
                     ItemPosCountVec dest;
                     InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, spellEffectInfo.ItemType, 1);
                     if (msg != EQUIP_ERR_OK)

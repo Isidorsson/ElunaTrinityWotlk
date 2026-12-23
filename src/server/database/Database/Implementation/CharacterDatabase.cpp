@@ -216,8 +216,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_UPD_GUILD_BANK_TAB_TEXT, "UPDATE guild_bank_tab SET TabText = ? WHERE guildid = ? AND TabId = ?", CONNECTION_ASYNC); // 0: string, 1: uint32, 2: uint8
 
     PrepareStatement(CHAR_INS_GUILD_MEMBER_WITHDRAW,
-                     "INSERT INTO guild_member_withdraw (guid, tab0, tab1, tab2, tab3, tab4, tab5, money) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                     "ON DUPLICATE KEY UPDATE tab0 = VALUES (tab0), tab1 = VALUES (tab1), tab2 = VALUES (tab2), tab3 = VALUES (tab3), tab4 = VALUES (tab4), tab5 = VALUES (tab5), money = VALUES (money)", CONNECTION_ASYNC);
+                     "INSERT INTO guild_member_withdraw (guid, tab0, tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11, money) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                     "ON DUPLICATE KEY UPDATE tab0 = VALUES (tab0), tab1 = VALUES (tab1), tab2 = VALUES (tab2), tab3 = VALUES (tab3), tab4 = VALUES (tab4), tab5 = VALUES (tab5), "
+                     "tab6 = VALUES (tab6), tab7 = VALUES (tab7), tab8 = VALUES (tab8), tab9 = VALUES (tab9), tab10 = VALUES (tab10), tab11 = VALUES (tab11), money = VALUES (money)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_GUILD_MEMBER_WITHDRAW, "TRUNCATE guild_member_withdraw", CONNECTION_ASYNC);
 
     // 0: uint32, 1: uint32, 2: uint32
@@ -439,6 +440,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
                      "INNER JOIN characters cs ON cs.guid = m.sender INNER JOIN characters cr ON cr.guid = m.receiver WHERE ii.itemEntry = ? LIMIT ?", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_AUCTIONHOUSE_ITEM_BY_ENTRY, "SELECT ah.itemguid, ah.itemowner, c.account, c.name FROM auctionhouse ah INNER JOIN characters c ON c.guid = ah.itemowner INNER JOIN item_instance ii ON ii.guid = ah.itemguid WHERE ii.itemEntry = ? LIMIT ?", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_GUILD_BANK_ITEM_BY_ENTRY, "SELECT gi.item_guid, gi.guildid, g.name FROM guild_bank_item gi INNER JOIN guild g ON g.guildid = gi.guildid INNER JOIN item_instance ii ON ii.guid = gi.item_guid WHERE ii.itemEntry = ? LIMIT ?", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_DIGITAL_STORAGE_COUNT_ITEM, "SELECT COUNT(itemEntry) FROM character_digital_storage_item ds INNER JOIN item_instance ii ON ii.guid = ds.item WHERE itemEntry = ?", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_DIGITAL_STORAGE_ITEM_BY_ENTRY, "SELECT ds.item, ds.guid, c.account, c.name, ii.count FROM character_digital_storage_item ds INNER JOIN characters c ON c.guid = ds.guid INNER JOIN item_instance ii ON ii.guid = ds.item WHERE ii.itemEntry = ? LIMIT ?", CONNECTION_SYNCH);
     PrepareStatement(CHAR_DEL_CHAR_ACHIEVEMENT, "DELETE FROM character_achievement WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_ACHIEVEMENT_PROGRESS, "DELETE FROM character_achievement_progress WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_CHAR_ACHIEVEMENT, "INSERT INTO character_achievement (guid, achievement, date) VALUES (?, ?, ?)", CONNECTION_ASYNC);
@@ -489,6 +492,34 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_CHAR_AURA, "DELETE FROM character_aura WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_GIFT, "DELETE FROM character_gifts WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_INSTANCE, "DELETE FROM character_instance WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_DIGITAL_STORAGE, "SELECT capacity, craft_source FROM character_digital_storage WHERE guid = ?", CONNECTION_ASYNC);
+    // the last column is not null if the item is also somewhere else
+    PrepareStatement(CHAR_SEL_DIGITAL_STORAGE_ITEMS, "SELECT " SelectItemInstanceContent ", ds.item, ds.tag, COALESCE(ci.item, ab.item, mi.item_guid, ah.itemguid, gbi.item_guid) "
+        "FROM character_digital_storage_item ds LEFT JOIN item_instance ii ON ds.item = ii.guid LEFT JOIN character_inventory ci ON ds.item = ci.item LEFT JOIN account_bank_item ab ON ds.item = ab.item "
+        "LEFT JOIN mail_items mi ON ds.item = mi.item_guid LEFT JOIN auctionhouse ah ON ds.item = ah.itemguid LEFT JOIN guild_bank_item gbi ON ds.item = gbi.item_guid "
+        "WHERE ds.guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_DIGITAL_STORAGE_FAVORITES, "SELECT entry FROM character_digital_storage_favorite WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_DIGITAL_STORAGE_FAVORITE, "REPLACE INTO character_digital_storage_favorite (guid, entry) VALUES (?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_DIGITAL_STORAGE_FAVORITE, "DELETE FROM character_digital_storage_favorite WHERE guid = ? AND entry = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_DIGITAL_STORAGE_FAVORITES, "DELETE FROM character_digital_storage_favorite WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_DIGITAL_STORAGE, "REPLACE INTO character_digital_storage (guid, capacity, craft_source) VALUES (?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_DIGITAL_STORAGE_ITEM, "REPLACE INTO character_digital_storage_item (item, guid, tag) VALUES (?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_DIGITAL_STORAGE_ITEM, "DELETE FROM character_digital_storage_item WHERE item = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_DIGITAL_STORAGE, "DELETE FROM character_digital_storage WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_DIGITAL_STORAGE_ITEMS, "DELETE FROM character_digital_storage_item WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_DIGITAL_STORAGE_FACTION_CHANGE, "UPDATE item_instance ii, character_digital_storage_item ds SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND ds.guid = ? AND ds.item = ii.guid", CONNECTION_ASYNC);
+    // the last column is not null if the item is also somewhere else
+    PrepareStatement(CHAR_SEL_ACCOUNT_BANK_ITEMS, "SELECT " SelectItemInstanceContent ", ab.item, ab.tab, ab.slot, ab.bound_guid, COALESCE(ci.item, ds.item, mi.item_guid, ah.itemguid, gbi.item_guid) "
+        "FROM account_bank_item ab LEFT JOIN item_instance ii ON ab.item = ii.guid LEFT JOIN character_inventory ci ON ab.item = ci.item "
+        "LEFT JOIN character_digital_storage_item ds ON ab.item = ds.item LEFT JOIN mail_items mi ON ab.item = mi.item_guid "
+        "LEFT JOIN auctionhouse ah ON ab.item = ah.itemguid LEFT JOIN guild_bank_item gbi ON ab.item = gbi.item_guid WHERE ab.account = ?", CONNECTION_ASYNC);
+    // never REPLACE: with the unique key of the slots that could delete the row of another item
+    PrepareStatement(CHAR_INS_ACCOUNT_BANK_ITEM, "INSERT INTO account_bank_item (item, account, tab, slot, bound_guid) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_ACCOUNT_BANK_ITEM, "DELETE FROM account_bank_item WHERE item = ?", CONNECTION_ASYNC);
+    // items in the bank have no owner, so an item that is really in a bag is left alone
+    PrepareStatement(CHAR_DEL_ACCOUNT_BANK_BOUND_ITEM_INSTANCES, "DELETE ii FROM item_instance ii INNER JOIN account_bank_item ab ON ab.item = ii.guid WHERE ab.bound_guid = ? AND ii.owner_guid = 0", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_ACCOUNT_BANK_BOUND_ITEMS, "DELETE FROM account_bank_item WHERE bound_guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_ACCOUNT_BANK_UNBIND, "UPDATE account_bank_item SET bound_guid = 0 WHERE bound_guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_INVENTORY, "DELETE FROM character_inventory WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_QUESTSTATUS_REWARDED, "DELETE FROM character_queststatus_rewarded WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_REPUTATION, "DELETE FROM character_reputation WHERE guid = ?", CONNECTION_ASYNC);

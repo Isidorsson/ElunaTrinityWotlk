@@ -18,6 +18,7 @@
 #ifndef TRINITYCORE_ALL_PACKETS_H
 #define TRINITYCORE_ALL_PACKETS_H
 
+#include "AccountBankPackets.h"
 #include "AchievementPackets.h"
 #include "AreaTriggerPackets.h"
 #include "AuctionHousePackets.h"
@@ -31,6 +32,7 @@
 #include "ClientConfigPackets.h"
 #include "CombatLogPackets.h"
 #include "CombatPackets.h"
+#include "DigitalStoragePackets.h"
 #include "DuelPackets.h"
 #include "EquipmentSetPackets.h"
 #include "GameObjectPackets.h"

@@ -81,6 +81,7 @@ class LootItemStorage
         void RemoveStoredLootForContainer(uint32 containerId);
         void RemoveStoredLootItemForContainer(uint32 containerId, uint32 itemId, uint32 count, uint32 itemIndex);
         void AddNewStoredLoot(Loot* loot, Player* player);
+        bool HasStoredLoot(uint32 containerId) const;
 
     private:
         LootItemStorage() { }

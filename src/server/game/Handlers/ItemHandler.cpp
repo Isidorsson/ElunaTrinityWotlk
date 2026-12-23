@@ -20,6 +20,7 @@
 #include "Common.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "DigitalStorage.h"
 #include "DBCStores.h"
 #include "Opcodes.h"
 #include "Item.h"
@@ -168,6 +169,9 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
     Item* srcItem = _player->GetItemByPos(autoEquipItem.PackSlot, autoEquipItem.Slot);
     if (!srcItem)
         return;                                         // only at cheat
+
+    // making room for the unequipped item must not take the new one away
+    DigitalStorage::KeepInBags keepInBags(*_player->GetDigitalStorage(), srcItem);
 
     uint16 dest;
     InventoryResult msg = _player->CanEquipItem(NULL_SLOT, dest, srcItem, !srcItem->IsBag());

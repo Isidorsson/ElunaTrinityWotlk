@@ -3742,8 +3742,7 @@ void Spell::EffectStuck()
     }
 
     // no hearthstone in bag or on cooldown
-    Item* hearthStone = player->GetItemByEntry(6948 /*Hearthstone*/);
-    if (!hearthStone || player->GetSpellHistory()->HasCooldown(8690 /*Spell Hearthstone*/))
+    if (!player->HasItemCount(6948 /*Hearthstone*/) || player->GetSpellHistory()->HasCooldown(8690 /*Spell Hearthstone*/))
     {
         float o = rand_norm() * 2 * M_PI;
         Position pos = *player;

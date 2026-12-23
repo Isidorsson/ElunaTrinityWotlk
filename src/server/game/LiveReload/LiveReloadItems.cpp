@@ -16,7 +16,9 @@
  */
 
 #include "LiveReloadItems.h"
+#include "AccountBank.h"
 #include "Bag.h"
+#include "DigitalStorage.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Item.h"
@@ -281,8 +283,8 @@ namespace LiveReload
         {
             bool const isSynced = item.Target->SyncWithTemplate();
             bool const hasNewBonus = item.Target->UpdateSocketBonus();
-            if (item.IsStored && (isSynced || hasNewBonus))
-                item.Target->SetState(ITEM_CHANGED, item.Owner);
+            if (isSynced || hasNewBonus)
+                MarkChanged(item);
         }
 
         for (Player* player : obtainSpellUsers)
@@ -358,16 +360,18 @@ namespace LiveReload
     std::vector<ItemReload::AffectedItem> ItemReload::FindAffectedItems(std::vector<Player*> const& players) const
     {
         std::vector<AffectedItem> items;
-        auto add = [&](Item* item, Player* owner, bool isStored)
+        auto add = [&](Item* item, Player* owner, bool isStored, bool isInDigitalStorage = false, bool isInAccountBank = false)
         {
             // a wrapped item has the entry of the wrapping paper and gets its own values back when it is opened
             if (item && !item->IsWrapped() && (_changedEntries.contains(item->GetEntry()) || item->HasGemOf(_changedEntries)))
-                items.push_back({ .Target = item, .Owner = owner, .IsStored = isStored });
+                items.push_back({ .Target = item, .Owner = owner, .IsStored = isStored, .IsInDigitalStorage = isInDigitalStorage, .IsInAccountBank = isInAccountBank });
         };
 
         for (Player* player : players)
         {
             VisitStoredItems(player, [&](Item* item) { add(item, player, true); });
+            player->GetDigitalStorage()->VisitItems([&](Item* item) { add(item, player, false, true); });
+            player->GetAccountBank()->VisitItems([&](Item* item) { add(item, player, false, false, true); });
 
             for (uint32 slot = BUYBACK_SLOT_START; slot < BUYBACK_SLOT_END; ++slot)
                 add(player->GetItemFromBuyBackSlot(slot), player, false);
@@ -420,9 +424,19 @@ namespace LiveReload
                 affected.Owner->AddItemDurations(item);
         }
 
+        if (isChanged)
+            MarkChanged(affected);
+    }
+
+    void ItemReload::MarkChanged(AffectedItem const& affected)
+    {
         // items in the mail and the buyback list must not get into the save queue, it deletes what has no slot
-        if (isChanged && affected.IsStored)
-            item->SetState(ITEM_CHANGED, affected.Owner);
+        if (affected.IsStored)
+            affected.Target->SetState(ITEM_CHANGED, affected.Owner);
+        else if (affected.IsInDigitalStorage)
+            affected.Owner->GetDigitalStorage()->MarkChanged(affected.Target);
+        else if (affected.IsInAccountBank)
+            affected.Owner->GetAccountBank()->MarkChanged(affected.Target);
     }
 
     // A changed weapon type can forbid the off-hand item and starts or ends the penalty of Titan's Grip
@@ -477,11 +491,16 @@ namespace LiveReload
             std::unordered_set<uint32> owned;
             bool const sendAll = _changedEntries.size() <= MAX_ITEMS_PER_CLIENT;
             if (!sendAll)
-                VisitStoredItems(player, [&](Item* item)
+            {
+                auto addOwned = [&](Item const* item)
                 {
                     if (_changedEntries.contains(item->GetEntry()))
                         owned.insert(item->GetEntry());
-                });
+                };
+                VisitStoredItems(player, addOwned);
+                player->GetDigitalStorage()->VisitItems(addOwned);
+                player->GetAccountBank()->VisitItems(addOwned);
+            }
 
             for (uint32 entry : sendAll ? _changedEntries : owned)
                 if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(entry))

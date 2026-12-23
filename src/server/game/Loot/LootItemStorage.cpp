@@ -187,6 +187,12 @@ bool LootItemStorage::LoadStoredLoot(Item* item, Player* player)
     return true;
 }
 
+bool LootItemStorage::HasStoredLoot(uint32 containerId) const
+{
+    std::shared_lock<std::shared_mutex> lock(*GetLock());
+    return _lootItemStore.contains(containerId);
+}
+
 void LootItemStorage::RemoveStoredMoneyForContainer(uint32 containerId)
 {
     // write

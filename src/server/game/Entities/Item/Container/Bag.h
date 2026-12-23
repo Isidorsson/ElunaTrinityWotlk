@@ -18,10 +18,13 @@
 #ifndef TRINITY_BAG_H
 #define TRINITY_BAG_H
 
-// Maximum 36 Slots ((CONTAINER_END - CONTAINER_FIELD_SLOT_1)/2
-#define MAX_BAG_SIZE 36                                     // 2.0.12
+// (CONTAINER_END - CONTAINER_FIELD_SLOT_1) / 2. The original client knows 36 slots, ours has the same size as the server.
+// Slot 255 is NULL_SLOT, so 254 is the last size that leaves every slot number of a bag usable in an uint8 loop.
+#define MAX_BAG_SIZE 254
 
 #include "Item.h"
+
+static_assert(CONTAINER_END - CONTAINER_FIELD_SLOT_1 == MAX_BAG_SIZE * 2, "Every bag slot needs an update field");
 
 class TC_GAME_API Bag : public Item
 {

@@ -94,6 +94,9 @@ DumpTable const DumpTables[] =
     { "character_action",               DTT_CHAR_TABLE   },
     { "character_aura",                 DTT_CHAR_TABLE   },
     { "character_declinedname",         DTT_CHAR_TABLE   },
+    { "character_digital_storage",      DTT_CHAR_TABLE   },
+    { "character_digital_storage_favorite", DTT_CHAR_TABLE },
+    { "character_digital_storage_item", DTT_DIGITAL_STORAGE },
     { "character_equipmentsets",        DTT_EQSET_TABLE  },
     { "character_fishingsteps",         DTT_CHAR_TABLE   },
     { "character_glyphs",               DTT_CHAR_TABLE   },
@@ -117,7 +120,7 @@ DumpTable const DumpTables[] =
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet
     { "pet_spell",                      DTT_PET_TABLE    }, // must be after character_pet
     { "pet_spell_cooldown",             DTT_PET_TABLE    }, // must be after character_pet
-    { "item_instance",                  DTT_ITEM         }, // must be after character_inventory and mail_items
+    { "item_instance",                  DTT_ITEM         }, // must be after character_inventory, character_digital_storage_item and mail_items
     { "character_gifts",                DTT_ITEM_GIFT    }  // must be after item_instance
 };
 
@@ -314,6 +317,12 @@ void PlayerDump::InitializeTables()
 
                 MarkDependentColumn(t, "guid", GUID_TYPE_CHAR);
                 MarkDependentColumn(t, "bag", GUID_TYPE_ITEM);
+                MarkDependentColumn(t, "item", GUID_TYPE_ITEM);
+                break;
+            case DTT_DIGITAL_STORAGE:
+                MarkWhereField(t, "guid");
+
+                MarkDependentColumn(t, "guid", GUID_TYPE_CHAR);
                 MarkDependentColumn(t, "item", GUID_TYPE_ITEM);
                 break;
             case DTT_MAIL:
@@ -568,24 +577,26 @@ inline std::string GenerateWhereStr(std::string const& field, ObjectGuid::LowTyp
     return whereStr.str();
 }
 
+// A digital storage alone can hold more guids than fit into one query
 template <typename T, template<class, class...> class SetType, class... Rest>
-inline std::string GenerateWhereStr(std::string const& field, SetType<T, Rest...> const& guidSet)
+inline std::vector<std::string> GenerateWhereStrs(std::string const& field, SetType<T, Rest...> const& guidSet)
 {
-    std::ostringstream whereStr;
-    whereStr << field << " IN ('";
-    for (auto itr = guidSet.begin(); itr != guidSet.end();)
+    static constexpr std::size_t MAX_GUIDS_PER_QUERY = 1000;
+
+    std::vector<std::string> result;
+    std::size_t count = 0;
+    for (T const& guid : guidSet)
     {
-        whereStr << *itr;
-        ++itr;
-
-        if (whereStr.str().size() > MAX_QUERY_LEN - 50)      // near to max query
-            break;
-
-        if (itr != guidSet.end())
-            whereStr << "','";
+        if (count++ % MAX_GUIDS_PER_QUERY == 0)
+            result.push_back(Trinity::StringFormat("{} IN ('{}'", field, guid));
+        else
+            result.back() += Trinity::StringFormat(",'{}'", guid);
     }
-    whereStr << "')";
-    return whereStr.str();
+
+    for (std::string& whereStr : result)
+        whereStr += ')';
+
+    return result;
 }
 
 // Writing - High-level functions
@@ -638,7 +649,7 @@ void PlayerDumpWriter::PopulateGuids(ObjectGuid::LowType guid)
 
 bool PlayerDumpWriter::AppendTable(StringTransaction& trans, ObjectGuid::LowType guid, TableStruct const& tableStruct, DumpTable const& dumpTable)
 {
-    std::string whereStr;
+    std::vector<std::string> whereStrs;
     switch (dumpTable.Type)
     {
         case DTT_ITEM:
@@ -646,51 +657,55 @@ bool PlayerDumpWriter::AppendTable(StringTransaction& trans, ObjectGuid::LowType
             if (_items.empty())
                 return true;
 
-            whereStr = GenerateWhereStr(tableStruct.WhereFieldName, _items);
+            whereStrs = GenerateWhereStrs(tableStruct.WhereFieldName, _items);
             break;
         case DTT_PET_TABLE:
             if (_pets.empty())
                 return true;
 
-            whereStr = GenerateWhereStr(tableStruct.WhereFieldName, _pets);
+            whereStrs = GenerateWhereStrs(tableStruct.WhereFieldName, _pets);
             break;
         case DTT_MAIL_ITEM:
             if (_mails.empty())
                 return true;
 
-            whereStr = GenerateWhereStr(tableStruct.WhereFieldName, _mails);
+            whereStrs = GenerateWhereStrs(tableStruct.WhereFieldName, _mails);
             break;
         case DTT_EQSET_TABLE:
             if (_itemSets.empty())
                 return true;
 
-            whereStr = GenerateWhereStr(tableStruct.WhereFieldName, _itemSets);
+            whereStrs = GenerateWhereStrs(tableStruct.WhereFieldName, _itemSets);
             break;
         default:
             // not set case, get single guid string
-            whereStr = GenerateWhereStr(tableStruct.WhereFieldName, guid);
+            whereStrs.push_back(GenerateWhereStr(tableStruct.WhereFieldName, guid));
             break;
     }
 
-    QueryResult result = CharacterDatabase.PQuery("SELECT * FROM {} WHERE {}", dumpTable.Name, whereStr);
-    switch (dumpTable.Type)
+    for (std::string const& whereStr : whereStrs)
     {
-        case DTT_CHARACTER:
-            if (result)
-            {
-                // characters.deleteInfos_Account - if filled error
-                int32 index = GetColumnIndexByName(tableStruct, "deleteInfos_Account");
-                ASSERT(index != -1); // checked at startup
+        QueryResult result = CharacterDatabase.PQuery("SELECT * FROM {} WHERE {}", dumpTable.Name, whereStr);
+        switch (dumpTable.Type)
+        {
+            case DTT_CHARACTER:
+                if (result)
+                {
+                    // characters.deleteInfos_Account - if filled error
+                    int32 index = GetColumnIndexByName(tableStruct, "deleteInfos_Account");
+                    ASSERT(index != -1); // checked at startup
 
-                if ((*result)[index].GetUInt32())
-                    return false;
-            }
-            break;
-        default:
-            break;
+                    if ((*result)[index].GetUInt32())
+                        return false;
+                }
+                break;
+            default:
+                break;
+        }
+
+        AppendTableDump(trans, tableStruct, result);
     }
 
-    AppendTableDump(trans, tableStruct, result);
     return true;
 }
 

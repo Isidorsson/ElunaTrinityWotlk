@@ -100,6 +100,8 @@ namespace LiveReload
             Item* Target = nullptr;
             Player* Owner = nullptr;
             bool IsStored = false;          // in a slot that is saved with the player, not in his mail or the buyback list
+            bool IsInDigitalStorage = false;
+            bool IsInAccountBank = false;
         };
 
         /// One text per item, gathered so that a mass edit gives one line instead of thousands.
@@ -118,6 +120,7 @@ namespace LiveReload
         std::vector<Player*> RemoveObtainSpells(std::vector<Player*> const& players) const;
         std::vector<AffectedItem> FindAffectedItems(std::vector<Player*> const& players) const;
         void UpdateFromOldTemplate(AffectedItem const& item) const;
+        static void MarkChanged(AffectedItem const& item);
         void CheckHandsLater(std::vector<Player*> const& players) const;
         bool ChangesItemSetNames() const;
 

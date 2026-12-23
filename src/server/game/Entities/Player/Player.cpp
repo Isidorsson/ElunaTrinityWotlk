@@ -16,6 +16,7 @@
  */
 
 #include "Player.h"
+#include "AccountBank.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
 #include "ArenaTeam.h"
@@ -43,6 +44,7 @@
 #include "Containers.h"
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
+#include "DigitalStorage.h"
 #include "DisableMgr.h"
 #include "DuelPackets.h"
 #include "EquipmentSetPackets.h"
@@ -337,6 +339,8 @@ Player::Player(WorldSession* session): Unit(true)
     manaBeforeDuel = 0;
 
     _cinematicMgr = new CinematicMgr(this);
+    _digitalStorage = new DigitalStorage(this);
+    _accountBank = new AccountBank(this);
 
     m_achievementMgr = new AchievementMgr(this);
     m_reputationMgr = new ReputationMgr(this);
@@ -370,6 +374,8 @@ Player::~Player()
     delete m_achievementMgr;
     delete m_reputationMgr;
     delete _cinematicMgr;
+    delete _digitalStorage;
+    delete _accountBank;
 
     sWorld->DecreasePlayerCount();
 }
@@ -979,6 +985,9 @@ void Player::Update(uint32 p_time)
         UpdateItemDuration(uint32(now - m_Last_tick));
         UpdateSoulboundTradeItems();
     }
+
+    _digitalStorage->Update();
+    _accountBank->Update();
 
     // If mute expired, remove it from the DB
     if (GetSession()->m_muteTime && GetSession()->m_muteTime < now)
@@ -4151,6 +4160,9 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY);
             stmt->setUInt32(0, guid);
             trans->Append(stmt);
+
+            DigitalStorage::DeleteFromDB(trans, guid);
+            AccountBank::HandleCharacterDeleted(trans, guid);
 
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
             stmt->setUInt32(0, guid);
@@ -9543,6 +9555,9 @@ InventoryResult Player::CanUnequipItems(uint32 item, uint32 count) const
                             return EQUIP_ERR_OK;
                     }
 
+    if (tempcount + _digitalStorage->GetItemCount(item) >= count)
+        return EQUIP_ERR_OK;
+
     // not found req. item count and have unequippable items
     return res;
 }
@@ -9563,6 +9578,8 @@ uint32 Player::GetItemCount(uint32 item, bool inBankAlso, Item* skipItem) const
     for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
         if (Bag* pBag = GetBagByPos(i))
             count += pBag->GetItemCount(item, skipItem);
+
+    count += _digitalStorage->GetItemCount(item, skipItem);
 
     if (skipItem && skipItem->GetTemplate()->GetGemProperties())
         for (uint8 i = EQUIPMENT_SLOT_START; i < INVENTORY_SLOT_ITEM_END; ++i)
@@ -9624,7 +9641,7 @@ uint32 Player::GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipIte
         if (Bag* pBag = GetBagByPos(i))
             count += pBag->GetItemCountWithLimitCategory(limitCategory, skipItem);
 
-    return count;
+    return count + _digitalStorage->GetItemCountWithLimitCategory(limitCategory, skipItem);
 }
 
 Item* Player::GetItemByGuid(ObjectGuid guid) const
@@ -9912,6 +9929,10 @@ bool Player::HasItemCount(uint32 item, uint32 count, bool inBankAlso) const
         }
     }
 
+    tempcount += _digitalStorage->GetItemCount(item);
+    if (tempcount >= count)
+        return true;
+
     if (inBankAlso)
     {
         for (uint8 i = BANK_SLOT_ITEM_START; i < BANK_SLOT_ITEM_END; i++)
@@ -10138,7 +10159,7 @@ bool Player::HasItemTotemCategory(uint32 TotemCategory) const
             }
         }
     }
-    return false;
+    return _digitalStorage->HasTotemCategory(TotemCategory);
 }
 
 InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemPosCountVec &dest, ItemTemplate const* pProto, uint32& count, bool swap, Item* pSrcItem) const
@@ -10337,6 +10358,9 @@ InventoryResult Player::CanStoreItem_InInventorySlots(uint8 slot_begin, uint8 sl
 InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &dest, uint32 entry, uint32 count, Item* pItem, bool swap, uint32* no_space_count) const
 {
     TC_LOG_DEBUG("entities.player.items", "Player::CanStoreItem: Bag: {}, Slot: {}, Item: {}, Count: {}", bag, slot, entry, count);
+
+    uint32 const wantedCount = count;
+    std::size_t const destSize = dest.size();
 
     ItemTemplate const* pProto = sObjectMgr->GetItemTemplate(entry);
     if (!pProto)
@@ -10760,6 +10784,13 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &des
         }
     }
 
+    // The digital storage takes something out of the bags. This ends, every time at least one slot becomes free.
+    if (bag == NULL_BAG && _digitalStorage->MakeRoom(pProto, count, pItem, no_space_count != nullptr))
+    {
+        dest.erase(dest.begin() + destSize, dest.end());
+        return CanStoreItem(bag, slot, dest, entry, wantedCount, pItem, swap, no_space_count);
+    }
+
     if (no_space_count)
         *no_space_count = count + no_similar_count;
 
@@ -11070,7 +11101,13 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimit
 
         // if no free slot found for all pieces of the item, then return an error
         if (!b_found)
+        {
+            // the digital storage makes room, then count again
+            if (_digitalStorage->MakeRoom(pProto, remaining_count, item, false))
+                return CanStoreItems(items, count, itemLimitCategory);
+
             return EQUIP_ERR_BAG_FULL;
+        }
     }
 
     return EQUIP_ERR_OK;
@@ -11234,6 +11271,7 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16 &dest, Item* pItem, bool
                     // offhand item must can be stored in inventory for offhand item and it also must be unequipped
                     Item* offItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
                     ItemPosCountVec off_dest;
+                    DigitalStorage::KeepInBags keepInBags(*_digitalStorage, pItem);
                     if (offItem && (!not_loading ||
                         CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | EQUIPMENT_SLOT_OFFHAND, false) != EQUIP_ERR_OK ||
                         CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK))
@@ -11313,7 +11351,7 @@ InventoryResult Player::CanBankItem(uint8 bag, uint8 slot, ItemPosCountVec &dest
 
     // Currency tokens are not supposed to be swapped out of their hidden bag
     uint8 pItemslot = pItem->GetSlot();
-    if (pItemslot >= CURRENCYTOKEN_SLOT_START && pItemslot < CURRENCYTOKEN_SLOT_END)
+    if (!pItem->IsInBag() && pItemslot >= CURRENCYTOKEN_SLOT_START && pItemslot < CURRENCYTOKEN_SLOT_END)
     {
         TC_LOG_ERROR("entities.player.cheat", "Possible hacking attempt: Player {} ({}) tried to move token [{} entry: {}] out of the currency bag!",
             GetName(), GetGUID().ToString(), pItem->GetGUID().ToString(), pProto->GetId());
@@ -11328,7 +11366,7 @@ InventoryResult Player::CanBankItem(uint8 bag, uint8 slot, ItemPosCountVec &dest
     // in specific slot
     if (bag != NULL_BAG && slot != NULL_SLOT)
     {
-        if (slot >= BANK_SLOT_BAG_START && slot < BANK_SLOT_BAG_END)
+        if (bag == INVENTORY_SLOT_BAG_0 && slot >= BANK_SLOT_BAG_START && slot < BANK_SLOT_BAG_END)
         {
             if (!pItem->IsBag())
                 return EQUIP_ERR_WRONG_SLOT;
@@ -12429,6 +12467,10 @@ uint32 Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, boo
             }
         }
     }
+
+    remcount += _digitalStorage->DestroyItemCount(itemEntry, count - remcount);
+    if (remcount >= count)
+        return remcount;
 
     // in equipment and bag list
     for (uint8 i = EQUIPMENT_SLOT_START; i < INVENTORY_SLOT_BAG_END; i++)
@@ -17633,6 +17675,9 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
     m_reputationMgr->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_REPUTATION));
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
+    _digitalStorage->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_ITEMS),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES));
+    _accountBank->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK));
 
     // update items with duration and realtime
     UpdateItemDuration(time_diff, true);
@@ -19643,6 +19688,10 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
     for (EnchantDurationList::iterator itr = m_enchantDuration.begin(); itr != m_enchantDuration.end(); ++itr)
         itr->item->SetEnchantmentDuration(itr->slot, itr->leftduration, this);
 
+    // Before the bags: they take their items out of the queue, and free the slots that other items are in now
+    _digitalStorage->SaveToDB(trans);
+    _accountBank->SaveToDB(trans);
+
     // if no changes
     if (m_itemUpdateQueue.empty())
         return;
@@ -21555,7 +21604,7 @@ bool Player::BuyItemFromVendorSlot(ObjectGuid vendorguid, uint32 vendorslot, uin
 
     // cheating attempt
     if (slot != NULL_SLOT)
-        if ((bag != INVENTORY_SLOT_BAG_0 && slot > MAX_BAG_SIZE) || (bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_ITEM_END))
+        if ((bag != INVENTORY_SLOT_BAG_0 && slot >= MAX_BAG_SIZE) || (bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_ITEM_END))
             return false;
 
     if (!IsAlive())
@@ -22629,6 +22678,9 @@ void Player::SendInitialPacketsAfterAddToMap()
 
     GetSession()->ResetTimeSync();
     GetSession()->SendTimeSync();
+
+    _digitalStorage->OnClientEnteredWorld();
+    _accountBank->OnClientEnteredWorld();
 
     CastSpell(this, 836, true);                             // LOGINEFFECT
 
@@ -25633,6 +25685,14 @@ void Player::_SaveBGData(CharacterDatabaseTransaction trans)
     stmt->setUInt32(9, m_bgData.taxiPath[1]);
     stmt->setUInt32(10, m_bgData.mountSpell);
     trans->Append(stmt);
+}
+
+bool Player::IsInEquipmentSet(ObjectGuid itemGuid) const
+{
+    return std::ranges::any_of(_equipmentSets, [itemGuid](EquipmentSetContainer::value_type const& pair)
+    {
+        return pair.second.State != EQUIPMENT_SET_DELETED && std::ranges::find(pair.second.Data.Pieces, itemGuid) != pair.second.Data.Pieces.end();
+    });
 }
 
 void Player::DeleteEquipmentSet(uint64 id)

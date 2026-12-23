@@ -119,7 +119,7 @@ DBCStorage <HolidaysEntry>                sHolidaysStore(Holidaysfmt);
 DBCStorage <ItemEntry>                    sItemStore(Itemfmt);
 DBCStorage <ItemBagFamilyEntry>           sItemBagFamilyStore(ItemBagFamilyfmt);
 //DBCStorage <ItemCondExtCostsEntry> sItemCondExtCostsStore(ItemCondExtCostsEntryfmt);
-//DBCStorage <ItemDisplayInfoEntry> sItemDisplayInfoStore(ItemDisplayTemplateEntryfmt); -- not used currently
+DBCStorage <ItemDisplayInfoEntry> sItemDisplayInfoStore(ItemDisplayInfofmt);
 DBCStorage <ItemExtendedCostEntry> sItemExtendedCostStore(ItemExtendedCostEntryfmt);
 DBCStorage <ItemLimitCategoryEntry> sItemLimitCategoryStore(ItemLimitCategoryEntryfmt);
 DBCStorage <ItemRandomPropertiesEntry> sItemRandomPropertiesStore(ItemRandomPropertiesfmt);
@@ -284,7 +284,7 @@ std::vector<DBCFileInfo> const& GetDBCFiles()
         { .Name = "Holidays.dbc", .Store = &sHolidaysStore, .IsEditedByServer = true },
         { .Name = "Item.dbc", .Store = &sItemStore, .RequiredId = 56806 }, // last client known item added in 3.3.5a
         { "ItemBagFamily.dbc", &sItemBagFamilyStore },
-        //{ "ItemDisplayInfo.dbc", &sItemDisplayInfoStore }, -- not used currently
+        { "ItemDisplayInfo.dbc", &sItemDisplayInfoStore },
         //{ "ItemCondExtCosts.dbc", &sItemCondExtCostsStore },
         { .Name = "ItemExtendedCost.dbc", .Store = &sItemExtendedCostStore, .RequiredId = 2997 }, // last item extended cost added in 3.3.5a
         { "ItemLimitCategory.dbc", &sItemLimitCategoryStore },

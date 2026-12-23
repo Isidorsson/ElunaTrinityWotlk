@@ -7477,6 +7477,8 @@ void ObjectMgr::SetHighestGuids()
 
     // Cleanup other tables from nonexistent guids ( >= _hiItemGuid)
     CharacterDatabase.PExecute("DELETE FROM character_inventory WHERE item >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());     // One-time query
+    CharacterDatabase.PExecute("DELETE FROM character_digital_storage_item WHERE item >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed()); // One-time query
+    CharacterDatabase.PExecute("DELETE FROM account_bank_item WHERE item >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());              // One-time query
     CharacterDatabase.PExecute("DELETE FROM mail_items WHERE item_guid >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());         // One-time query
     CharacterDatabase.PExecute("DELETE a, ab FROM auctionhouse a LEFT JOIN auctionbidders ab ON ab.id = a.id WHERE itemguid >= '{}'",
         GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());                                                                                  // One-time query

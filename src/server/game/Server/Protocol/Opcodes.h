@@ -1337,7 +1337,12 @@ enum Opcodes : uint16
     SMSG_COMMENTATOR_SKIRMISH_QUEUE_RESULT1         = 0x51C,
     SMSG_COMMENTATOR_SKIRMISH_QUEUE_RESULT2         = 0x51D,
     SMSG_MULTIPLE_MOVES                             = 0x51E, // uncompressed version of SMSG_COMPRESSED_MOVES
-    NUM_MSG_TYPES                                   = 0x51F
+    // Not in the original client
+    CMSG_DIGITAL_STORAGE                            = 0x51F,
+    SMSG_DIGITAL_STORAGE                            = 0x520,
+    CMSG_ACCOUNT_BANK                               = 0x521,
+    SMSG_ACCOUNT_BANK                               = 0x522,
+    NUM_MSG_TYPES                                   = 0x523
 };
 
 enum OpcodeMisc : uint16

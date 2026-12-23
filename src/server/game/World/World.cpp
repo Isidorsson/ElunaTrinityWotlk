@@ -1478,6 +1478,16 @@ void World::LoadConfigSettings(bool reload)
     m_bool_configs[CONFIG_NEUTRAL_FIGHT_IN_CAPITALS] = sConfigMgr->GetBoolDefault("Neutral.FightInCapitals", true);
     m_bool_configs[CONFIG_NEUTRAL_GUARDS_STAY_OUT] = sConfigMgr->GetBoolDefault("Neutral.GuardsStayOut", true);
     m_int_configs[CONFIG_NEUTRAL_MIN_FIGHT_LEVEL] = sConfigMgr->GetIntDefault("Neutral.MinFightLevel", 10);
+
+    m_bool_configs[CONFIG_DIGITAL_STORAGE_ENABLE] = sConfigMgr->GetBoolDefault("DigitalStorage.Enable", true);
+    // the message with the stored counts numbers its entries with 16 bits
+    m_int_configs[CONFIG_DIGITAL_STORAGE_MAXIMUM_SLOTS] = std::clamp(sConfigMgr->GetIntDefault("DigitalStorage.MaximumSlots", 10000), 1, 65535);
+    m_int_configs[CONFIG_DIGITAL_STORAGE_INITIAL_SLOTS] = std::clamp(sConfigMgr->GetIntDefault("DigitalStorage.InitialSlots", 256), 1, int32(m_int_configs[CONFIG_DIGITAL_STORAGE_MAXIMUM_SLOTS]));
+    m_int_configs[CONFIG_DIGITAL_STORAGE_UPGRADE_SLOTS] = std::max(sConfigMgr->GetIntDefault("DigitalStorage.UpgradeSlots", 256), 0);
+    m_int_configs[CONFIG_DIGITAL_STORAGE_UPGRADE_COST] = std::max(sConfigMgr->GetIntDefault("DigitalStorage.UpgradeCost", 1000000), 0);
+    m_bool_configs[CONFIG_ACCOUNT_BANK_ENABLE] = sConfigMgr->GetBoolDefault("AccountBank.Enable", true);
+    m_bool_configs[CONFIG_ACCOUNT_BANK_CRAFTING] = sConfigMgr->GetBoolDefault("AccountBank.Crafting", true);
+    m_bool_configs[CONFIG_ACCOUNT_BANK_SHARE_SOULBOUND] = sConfigMgr->GetBoolDefault("AccountBank.ShareSoulbound", false);
     m_bool_configs[CONFIG_PVP_TOKEN_ENABLE] = sConfigMgr->GetBoolDefault("PvPToken.Enable", false);
     m_int_configs[CONFIG_PVP_TOKEN_MAP_TYPE] = sConfigMgr->GetIntDefault("PvPToken.MapAllowType", 4);
     m_int_configs[CONFIG_PVP_TOKEN_ID] = sConfigMgr->GetIntDefault("PvPToken.ItemID", 29434);
