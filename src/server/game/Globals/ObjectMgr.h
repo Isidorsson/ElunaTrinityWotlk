@@ -1175,7 +1175,7 @@ class TC_GAME_API ObjectMgr
         void LoadGameObjectQuestItems();
         void LoadCreatureQuestItems();
         void LoadTempSummons();
-        void LoadCreatures();
+        bool LoadCreatures(ObjectGuid::LowType spawnId = 0); // with a spawn id: only that row; false if no row was loaded
         void LoadLinkedRespawn();
         bool SetCreatureLinkedRespawn(ObjectGuid::LowType guid, ObjectGuid::LowType linkedGuid);
         void LoadCreatureAddons();
@@ -1185,9 +1185,9 @@ class TC_GAME_API ObjectMgr
         void LoadEquipmentTemplates();
         void LoadCreatureMovementOverrides();
         void LoadGameObjectLocales();
-        void LoadGameObjects();
+        bool LoadGameObjects(ObjectGuid::LowType spawnId = 0); // see LoadCreatures
         void LoadSpawnGroupTemplates();
-        void LoadSpawnGroups();
+        void LoadSpawnGroups(SpawnObjectType onlyType = SPAWN_TYPE_CREATURE, ObjectGuid::LowType onlySpawnId = 0); // with a spawn id: only the row of that spawn
         void LoadInstanceSpawnGroups();
         void LoadItemTemplates();
         void LoadItemLocales();
@@ -1363,6 +1363,8 @@ class TC_GAME_API ObjectMgr
         }
         CreatureData& NewOrExistCreatureData(ObjectGuid::LowType spawnId) { return _creatureDataStore[spawnId]; }
         void DeleteCreatureData(ObjectGuid::LowType spawnId);
+        // loads a spawn that was deleted and is in the database again, false if it has no valid row
+        bool RestoreCreatureData(ObjectGuid::LowType spawnId);
         ObjectGuid GetLinkedRespawnGuid(ObjectGuid spawnId) const
         {
             LinkedRespawnContainer::const_iterator itr = _linkedRespawnStore.find(spawnId);
@@ -1384,6 +1386,7 @@ class TC_GAME_API ObjectMgr
         }
         GameObjectData& NewOrExistGameObjectData(ObjectGuid::LowType spawnId) { return _gameObjectDataStore[spawnId]; }
         void DeleteGameObjectData(ObjectGuid::LowType spawnId);
+        bool RestoreGameObjectData(ObjectGuid::LowType spawnId); // see RestoreCreatureData
         GameObjectLocale const* GetGameObjectLocale(uint32 entry) const
         {
             GameObjectLocaleContainer::const_iterator itr = _gameObjectLocaleStore.find(entry);
@@ -1465,7 +1468,7 @@ class TC_GAME_API ObjectMgr
 
         // grid objects
         void AddCreatureToGrid(ObjectGuid::LowType guid, CreatureData const* data);
-        void RemoveCreatureFromGrid(ObjectGuid::LowType guid, CreatureData const* data);
+        bool RemoveCreatureFromGrid(ObjectGuid::LowType guid, CreatureData const* data); // returns whether it was listed
         void AddGameobjectToGrid(ObjectGuid::LowType guid, GameObjectData const* data);
         void RemoveGameobjectFromGrid(ObjectGuid::LowType guid, GameObjectData const* data);
         ObjectGuid::LowType AddGameObjectData(uint32 entry, uint32 map, Position const& pos, QuaternionData const& rot, uint32 spawntimedelay = 0);

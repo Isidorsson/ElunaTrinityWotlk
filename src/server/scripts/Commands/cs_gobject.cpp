@@ -63,6 +63,7 @@ public:
             { "delete",         HandleGameObjectDeleteCommand,    rbac::RBAC_PERM_COMMAND_GOBJECT_DELETE,         Console::No },
             { "info",           HandleGameObjectInfoCommand,      rbac::RBAC_PERM_COMMAND_GOBJECT_INFO,           Console::No },
             { "move",           HandleGameObjectMoveCommand,      rbac::RBAC_PERM_COMMAND_GOBJECT_MOVE,           Console::No },
+            { "restore",        HandleGameObjectRestoreCommand,   rbac::RBAC_PERM_COMMAND_GOBJECT_ADD,            Console::No },
             { "near",           HandleGameObjectNearCommand,      rbac::RBAC_PERM_COMMAND_GOBJECT_NEAR,           Console::No },
             { "target",         HandleGameObjectTargetCommand,    rbac::RBAC_PERM_COMMAND_GOBJECT_TARGET,         Console::No },
             { "turn",           HandleGameObjectTurnCommand,      rbac::RBAC_PERM_COMMAND_GOBJECT_TURN,           Console::No },
@@ -327,6 +328,45 @@ public:
             handler->SetSentErrorMessage(true);
             return false;
         }
+    }
+
+    // brings a deleted spawn back once its row is in the database again
+    static bool HandleGameObjectRestoreCommand(ChatHandler* handler, GameObjectSpawnId spawnId)
+    {
+        if (sObjectMgr->GetGameObjectData(spawnId))
+        {
+            handler->PSendSysMessage("Gameobject spawn %u already exists.", *spawnId);
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+
+        if (!sObjectMgr->RestoreGameObjectData(spawnId))
+        {
+            handler->PSendSysMessage(LANG_COMMAND_OBJNOTFOUND, *spawnId);
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+
+        // show it if the map would load it now
+        GameObjectData const* data = sObjectMgr->GetGameObjectData(spawnId);
+        Map* map = handler->GetSession()->GetPlayer()->GetMap();
+        if (map->GetId() == data->mapId && map->IsGridLoaded(data->spawnPoint) && map->ShouldBeSpawnedOnGridLoad<GameObject>(spawnId))
+        {
+            CellCoord cellCoord = Trinity::ComputeCellCoord(data->spawnPoint.GetPositionX(), data->spawnPoint.GetPositionY());
+            CellObjectGuids const* cellGuids = sObjectMgr->GetCellObjectGuids(map->GetId(), map->GetSpawnMode(), cellCoord.GetId());
+            if (cellGuids && cellGuids->gameobjects.count(spawnId))
+            {
+                GameObject* object = new GameObject();
+                if (!object->LoadFromDB(spawnId, map, true))
+                {
+                    delete object;
+                    return false;
+                }
+            }
+        }
+
+        handler->PSendSysMessage("Gameobject spawn %u restored.", *spawnId);
+        return true;
     }
 
     //turn selected object

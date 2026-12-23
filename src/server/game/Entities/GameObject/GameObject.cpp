@@ -1104,6 +1104,11 @@ void GameObject::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask)
     stmt->setInt32(index++, int32(m_respawnDelayTime));
     stmt->setUInt8(index++, GetGoAnimProgress());
     stmt->setUInt8(index++, uint8(GetGoState()));
+    stmt->setString(index++, sObjectMgr->GetScriptName(data.scriptId));
+    if (data.StringId.empty())
+        stmt->setNull(index++);
+    else
+        stmt->setString(index++, data.StringId);
     trans->Append(stmt);
 
     WorldDatabase.CommitTransaction(trans);

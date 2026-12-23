@@ -24,6 +24,7 @@
 #include "CreatureAIFactory.h"
 #include "DatabaseEnv.h"
 #include "DisableMgr.h"
+#include "GameEventMgr.h"
 #include "GameObject.h"
 #include "GameObjectAIFactory.h"
 #include "GameTime.h"
@@ -2166,24 +2167,26 @@ void ObjectMgr::LoadTempSummons()
     TC_LOG_INFO("server.loading", ">> Loaded {} temp summons in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
 }
 
-void ObjectMgr::LoadCreatures()
+bool ObjectMgr::LoadCreatures(ObjectGuid::LowType spawnId /*= 0*/)
 {
     uint32 oldMSTime = getMSTime();
 
-    //                                               0              1   2    3           4           5           6            7        8             9              10
-    QueryResult result = WorldDatabase.Query("SELECT creature.guid, id, map, position_x, position_y, position_z, orientation, modelid, equipment_id, spawntimesecs, wander_distance, "
+    //                                                0              1   2    3           4           5           6            7        8             9              10
+    QueryResult result = WorldDatabase.PQuery("SELECT creature.guid, id, map, position_x, position_y, position_z, orientation, modelid, equipment_id, spawntimesecs, wander_distance, "
     //   11               12         13       14            15         16          17          18                19                   20                    21
         "currentwaypoint, curhealth, curmana, MovementType, spawnMask, phaseMask, eventEntry, poolSpawnId, creature.npcflag, creature.unit_flags, creature.dynamicflags, "
     //   22                   23
         "creature.ScriptName, creature.StringId "
         "FROM creature "
         "LEFT OUTER JOIN game_event_creature ON creature.guid = game_event_creature.guid "
-        "LEFT OUTER JOIN pool_members ON pool_members.type = 0 AND creature.guid = pool_members.spawnId");
+        "LEFT OUTER JOIN pool_members ON pool_members.type = 0 AND creature.guid = pool_members.spawnId{}",
+        spawnId ? Trinity::StringFormat(" WHERE creature.guid = {}", spawnId) : "");
 
     if (!result)
     {
-        TC_LOG_INFO("server.loading", ">> Loaded 0 creatures. DB table `creature` is empty.");
-        return;
+        if (!spawnId)
+            TC_LOG_INFO("server.loading", ">> Loaded 0 creatures. DB table `creature` is empty.");
+        return false;
     }
 
     // Build single time for check spawnmask
@@ -2194,8 +2197,10 @@ void ObjectMgr::LoadCreatures()
                 if (GetMapDifficultyData(i, Difficulty(k)))
                     spawnMasks[i] |= (1 << k);
 
-    _creatureDataStore.rehash(result->GetRowCount());
+    if (!spawnId)
+        _creatureDataStore.rehash(result->GetRowCount());
 
+    bool loaded = false;
     do
     {
         Field* fields = result->Fetch();
@@ -2343,10 +2348,15 @@ void ObjectMgr::LoadCreatures()
         // Add to grid if not managed by the game event or pool system
         if (gameEvent == 0 && PoolId == 0)
             AddCreatureToGrid(guid, &data);
+
+        loaded = true;
     }
     while (result->NextRow());
 
-    TC_LOG_INFO("server.loading", ">> Loaded {} creatures in {} ms", _creatureDataStore.size(), GetMSTimeDiffToNow(oldMSTime));
+    if (!spawnId)
+        TC_LOG_INFO("server.loading", ">> Loaded {} creatures in {} ms", _creatureDataStore.size(), GetMSTimeDiffToNow(oldMSTime));
+
+    return loaded;
 }
 
 CellObjectGuids const* ObjectMgr::GetCellObjectGuids(uint16 mapid, uint8 spawnMode, uint32 cell_id)
@@ -2376,8 +2386,9 @@ void ObjectMgr::AddCreatureToGrid(ObjectGuid::LowType guid, CreatureData const* 
     }
 }
 
-void ObjectMgr::RemoveCreatureFromGrid(ObjectGuid::LowType guid, CreatureData const* data)
+bool ObjectMgr::RemoveCreatureFromGrid(ObjectGuid::LowType guid, CreatureData const* data)
 {
+    bool listed = false;
     uint8 mask = data->spawnMask;
     for (uint8 i = 0; mask != 0; i++, mask >>= 1)
     {
@@ -2385,9 +2396,12 @@ void ObjectMgr::RemoveCreatureFromGrid(ObjectGuid::LowType guid, CreatureData co
         {
             CellCoord cellCoord = Trinity::ComputeCellCoord(data->spawnPoint.GetPositionX(), data->spawnPoint.GetPositionY());
             CellObjectGuids& cell_guids = _mapObjectGuidsStore[MAKE_PAIR32(data->mapId, i)][cellCoord.GetId()];
-            cell_guids.creatures.erase(guid);
+            if (cell_guids.creatures.erase(guid))
+                listed = true;
         }
     }
+
+    return listed;
 }
 
 ObjectGuid::LowType ObjectMgr::AddGameObjectData(uint32 entry, uint32 mapId, Position const& pos, QuaternionData const& rot, uint32 spawntimedelay /*= 0*/)
@@ -2488,23 +2502,25 @@ ObjectGuid::LowType ObjectMgr::AddCreatureData(uint32 entry, uint32 mapId, Posit
     return spawnId;
 }
 
-void ObjectMgr::LoadGameObjects()
+bool ObjectMgr::LoadGameObjects(ObjectGuid::LowType spawnId /*= 0*/)
 {
     uint32 oldMSTime = getMSTime();
 
-    //                                                0                1   2    3           4           5           6
-    QueryResult result = WorldDatabase.Query("SELECT gameobject.guid, id, map, position_x, position_y, position_z, orientation, "
+    //                                                 0                1   2    3           4           5           6
+    QueryResult result = WorldDatabase.PQuery("SELECT gameobject.guid, id, map, position_x, position_y, position_z, orientation, "
     //   7          8          9          10         11             12            13     14         15         16          17
         "rotation0, rotation1, rotation2, rotation3, spawntimesecs, animprogress, state, spawnMask, phaseMask, eventEntry, poolSpawnId, "
     //   18          19
         "ScriptName, StringId "
         "FROM gameobject LEFT OUTER JOIN game_event_gameobject ON gameobject.guid = game_event_gameobject.guid "
-        "LEFT OUTER JOIN pool_members ON pool_members.type = 1 AND gameobject.guid = pool_members.spawnId");
+        "LEFT OUTER JOIN pool_members ON pool_members.type = 1 AND gameobject.guid = pool_members.spawnId{}",
+        spawnId ? Trinity::StringFormat(" WHERE gameobject.guid = {}", spawnId) : "");
 
     if (!result)
     {
-        TC_LOG_INFO("server.loading", ">> Loaded 0 gameobjects. DB table `gameobject` is empty.");
-        return;
+        if (!spawnId)
+            TC_LOG_INFO("server.loading", ">> Loaded 0 gameobjects. DB table `gameobject` is empty.");
+        return false;
     }
 
     // build single time for check spawnmask
@@ -2515,8 +2531,10 @@ void ObjectMgr::LoadGameObjects()
                 if (GetMapDifficultyData(i, Difficulty(k)))
                     spawnMasks[i] |= (1 << k);
 
-    _gameObjectDataStore.rehash(result->GetRowCount());
+    if (!spawnId)
+        _gameObjectDataStore.rehash(result->GetRowCount());
 
+    bool loaded = false;
     do
     {
         Field* fields = result->Fetch();
@@ -2662,10 +2680,15 @@ void ObjectMgr::LoadGameObjects()
 
         if (gameEvent == 0 && PoolId == 0)                      // if not this is to be managed by GameEvent System or Pool system
             AddGameobjectToGrid(guid, &data);
+
+        loaded = true;
     }
     while (result->NextRow());
 
-    TC_LOG_INFO("server.loading", ">> Loaded {} gameobjects in {} ms", _gameObjectDataStore.size(), GetMSTimeDiffToNow(oldMSTime));
+    if (!spawnId)
+        TC_LOG_INFO("server.loading", ">> Loaded {} gameobjects in {} ms", _gameObjectDataStore.size(), GetMSTimeDiffToNow(oldMSTime));
+
+    return loaded;
 }
 
 void ObjectMgr::LoadSpawnGroupTemplates()
@@ -2727,16 +2750,18 @@ void ObjectMgr::LoadSpawnGroupTemplates()
     return;
 }
 
-void ObjectMgr::LoadSpawnGroups()
+void ObjectMgr::LoadSpawnGroups(SpawnObjectType onlyType /*= SPAWN_TYPE_CREATURE*/, ObjectGuid::LowType onlySpawnId /*= 0*/)
 {
     uint32 oldMSTime = getMSTime();
 
-    //                                               0        1          2
-    QueryResult result = WorldDatabase.Query("SELECT groupId, spawnType, spawnId FROM spawn_group");
+    //                                                0        1          2
+    QueryResult result = WorldDatabase.PQuery("SELECT groupId, spawnType, spawnId FROM spawn_group{}",
+        onlySpawnId ? Trinity::StringFormat(" WHERE spawnType = {} AND spawnId = {}", uint32(onlyType), onlySpawnId) : "");
 
     if (!result)
     {
-        TC_LOG_INFO("server.loading", ">> Loaded 0 spawn group members. DB table `spawn_group` is empty.");
+        if (!onlySpawnId)
+            TC_LOG_INFO("server.loading", ">> Loaded 0 spawn group members. DB table `spawn_group` is empty.");
         return;
     }
 
@@ -2787,7 +2812,8 @@ void ObjectMgr::LoadSpawnGroups()
         }
     } while (result->NextRow());
 
-    TC_LOG_INFO("server.loading", ">> Loaded {} spawn group members in {} ms", numMembers, GetMSTimeDiffToNow(oldMSTime));
+    if (!onlySpawnId)
+        TC_LOG_INFO("server.loading", ">> Loaded {} spawn group members in {} ms", numMembers, GetMSTimeDiffToNow(oldMSTime));
 }
 
 void ObjectMgr::LoadInstanceSpawnGroups()
@@ -8548,6 +8574,43 @@ void ObjectMgr::DeleteCreatureData(ObjectGuid::LowType guid)
     _creatureDataStore.erase(guid);
 }
 
+// Deleting a spawn removes its row from the event tables, but not from the memory of the event system.
+static bool IsSpawnedByGameEvents(std::vector<std::list<ObjectGuid::LowType>> const& eventGuids, ObjectGuid::LowType spawnId)
+{
+    // the lists run from the last event as a negative number (spawned while it is off) to the last event
+    int32 const lastEvent = int32(sGameEventMgr->GetEventMap().size()) - 1;
+    bool isMember = false;
+    for (int32 i = 0; i < int32(eventGuids.size()); ++i)
+    {
+        if (std::find(eventGuids[i].begin(), eventGuids[i].end(), spawnId) == eventGuids[i].end())
+            continue;
+
+        int32 const eventId = i - lastEvent;
+        if (sGameEventMgr->IsActiveEvent(uint16(std::abs(eventId))) == (eventId > 0))
+            return true;
+        isMember = true;
+    }
+    return !isMember;
+}
+
+bool ObjectMgr::RestoreCreatureData(ObjectGuid::LowType spawnId)
+{
+    if (!LoadCreatures(spawnId))
+    {
+        DeleteCreatureData(spawnId); // a row that was refused halfway
+        return false;
+    }
+
+    LoadSpawnGroups(SPAWN_TYPE_CREATURE, spawnId);
+
+    // members of a pool or an event are only listed while that has them in the world
+    CreatureData const* data = GetCreatureData(spawnId);
+    RemoveCreatureFromGrid(spawnId, data);
+    if (sPoolMgr->IsPartOfAPool<Creature>(spawnId) ? sPoolMgr->IsSpawnedObject<Creature>(spawnId) : IsSpawnedByGameEvents(sGameEventMgr->mGameEventCreatureGuids, spawnId))
+        AddCreatureToGrid(spawnId, data);
+    return true;
+}
+
 void ObjectMgr::DeleteGameObjectData(ObjectGuid::LowType guid)
 {
     // remove mapid*cellid -> guid_set map
@@ -8559,6 +8622,24 @@ void ObjectMgr::DeleteGameObjectData(ObjectGuid::LowType guid)
     }
 
     _gameObjectDataStore.erase(guid);
+}
+
+bool ObjectMgr::RestoreGameObjectData(ObjectGuid::LowType spawnId)
+{
+    if (!LoadGameObjects(spawnId))
+    {
+        DeleteGameObjectData(spawnId); // a row that was refused halfway
+        return false;
+    }
+
+    LoadSpawnGroups(SPAWN_TYPE_GAMEOBJECT, spawnId);
+
+    // members of a pool or an event are only listed while that has them in the world
+    GameObjectData const* data = GetGameObjectData(spawnId);
+    RemoveGameobjectFromGrid(spawnId, data);
+    if (sPoolMgr->IsPartOfAPool<GameObject>(spawnId) ? sPoolMgr->IsSpawnedObject<GameObject>(spawnId) : IsSpawnedByGameEvents(sGameEventMgr->mGameEventGameobjectGuids, spawnId))
+        AddGameobjectToGrid(spawnId, data);
+    return true;
 }
 
 void ObjectMgr::LoadQuestRelationsHelper(QuestRelations& map, std::string const& table)

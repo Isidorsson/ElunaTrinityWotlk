@@ -1332,7 +1332,11 @@ void Creature::SaveToDB()
     }
 
     uint32 mapId = GetTransport() ? GetTransport()->GetGOInfo()->moTransport.mapID : GetMapId();
+
+    // update which cell has this creature registered for loading, saving changes its spawn point
+    sObjectMgr->RemoveCreatureFromGrid(m_spawnId, data);
     SaveToDB(mapId, data->spawnMask, GetPhaseMask());
+    sObjectMgr->AddCreatureToGrid(m_spawnId, data);
 }
 
 void Creature::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask)
@@ -1430,6 +1434,11 @@ void Creature::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask)
     stmt->setUInt32(index++, npcflag);
     stmt->setUInt32(index++, unit_flags);
     stmt->setUInt32(index++, dynamicflags);
+    stmt->setString(index++, sObjectMgr->GetScriptName(data.scriptId));
+    if (data.StringId.empty())
+        stmt->setNull(index++);
+    else
+        stmt->setString(index++, data.StringId);
     trans->Append(stmt);
 
     WorldDatabase.CommitTransaction(trans);

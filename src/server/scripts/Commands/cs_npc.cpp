@@ -32,6 +32,7 @@ EndScriptData */
 #include "Language.h"
 #include "Log.h"
 #include "Map.h"
+#include "MapManager.h"
 #include "MotionMaster.h"
 #include "MovementDefines.h"
 #include "ObjectAccessor.h"
@@ -91,6 +92,7 @@ public:
             { "info",           HandleNpcInfoCommand,              rbac::RBAC_PERM_COMMAND_NPC_INFO,           Console::No },
             { "near",           HandleNpcNearCommand,              rbac::RBAC_PERM_COMMAND_NPC_NEAR,           Console::No },
             { "move",           HandleNpcMoveCommand,              rbac::RBAC_PERM_COMMAND_NPC_MOVE,           Console::No },
+            { "restore",        HandleNpcRestoreCommand,           rbac::RBAC_PERM_COMMAND_NPC_ADD,            Console::No },
             { "playemote",      HandleNpcPlayEmoteCommand,         rbac::RBAC_PERM_COMMAND_NPC_PLAYEMOTE,      Console::No },
             { "say",            HandleNpcSayCommand,               rbac::RBAC_PERM_COMMAND_NPC_SAY,            Console::No },
             { "textemote",      HandleNpcTextEmoteCommand,         rbac::RBAC_PERM_COMMAND_NPC_TEXTEMOTE,      Console::No },
@@ -321,6 +323,45 @@ public:
             handler->SetSentErrorMessage(true);
             return false;
         }
+    }
+
+    // brings a deleted spawn back once its row is in the database again
+    static bool HandleNpcRestoreCommand(ChatHandler* handler, CreatureSpawnId spawnId)
+    {
+        if (sObjectMgr->GetCreatureData(spawnId))
+        {
+            handler->PSendSysMessage("Creature spawn %u already exists.", *spawnId);
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+
+        if (!sObjectMgr->RestoreCreatureData(spawnId))
+        {
+            handler->PSendSysMessage(LANG_COMMAND_CREATGUIDNOTFOUND, *spawnId);
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+
+        // show it if the map would load it now
+        CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
+        Map* map = handler->GetSession()->GetPlayer()->GetMap();
+        if (map->GetId() == data->mapId && map->IsGridLoaded(data->spawnPoint) && map->ShouldBeSpawnedOnGridLoad<Creature>(spawnId))
+        {
+            CellCoord cellCoord = Trinity::ComputeCellCoord(data->spawnPoint.GetPositionX(), data->spawnPoint.GetPositionY());
+            CellObjectGuids const* cellGuids = sObjectMgr->GetCellObjectGuids(map->GetId(), map->GetSpawnMode(), cellCoord.GetId());
+            if (cellGuids && cellGuids->creatures.count(spawnId))
+            {
+                Creature* creature = new Creature();
+                if (!creature->LoadFromDB(spawnId, map, true, false))
+                {
+                    delete creature;
+                    return false;
+                }
+            }
+        }
+
+        handler->PSendSysMessage("Creature spawn %u restored.", *spawnId);
+        return true;
     }
 
     //del item from vendor list
@@ -575,9 +616,78 @@ public:
         return true;
     }
 
-    //move selected creature
-    static bool HandleNpcMoveCommand(ChatHandler* handler, Optional<CreatureSpawnId> spawnid)
+    // height for an NPC that is put down at pos: up to a floor just above it, but never from a cellar to the terrain high above
+    static float GetGroundZ(Map* map, uint32 phaseMask, Position const& pos)
     {
+        float const z = pos.GetPositionZ();
+        float const floorZ = map->GetHeight(phaseMask, pos.GetPositionX(), pos.GetPositionY(), z + 0.5f, true, 5.5f);
+        if (floorZ > INVALID_HEIGHT)
+            return std::max(floorZ, z);
+
+        float const terrainZ = map->GetGridHeight(pos.GetPositionX(), pos.GetPositionY());
+        return terrainZ > z && terrainZ <= z + 4.0f ? terrainZ : z;
+    }
+
+    // makes every living creature of the spawn anew at its spawn point
+    static bool RenewCreatures(Map* map, CreatureData const* data)
+    {
+        Position const& pos = data->spawnPoint;
+        std::vector<Creature*> living;
+        for (auto const& pair : Trinity::Containers::MapEqualRange(map->GetCreatureBySpawnIdStore(), data->spawnId))
+        {
+            Creature* creature = pair.second;
+            if (creature->IsAlive())
+            {
+                living.push_back(creature);
+                continue;
+            }
+
+            creature->SetHomePosition(pos);
+            // in compatibility mode a creature without a corpse waits at its spawn point and comes back right there
+            if (creature->getDeathState() == DEAD)
+                map->CreatureRelocation(creature, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), pos.GetOrientation());
+        }
+
+        if (time_t respawnTime = map->GetRespawnTime(SPAWN_TYPE_CREATURE, data->spawnId))
+        {
+            // the timer remembers the grid of the spawn point, and no creature can be loaded while it runs
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            map->RemoveRespawnTime(SPAWN_TYPE_CREATURE, data->spawnId, trans);
+            if (living.empty())
+                map->SaveRespawnTime(SPAWN_TYPE_CREATURE, data->spawnId, data->id, respawnTime, Trinity::ComputeGridCoord(pos.GetPositionX(), pos.GetPositionY()).GetId(), trans);
+            CharacterDatabase.CommitTransaction(trans);
+        }
+
+        for (Creature* creature : living)
+        {
+            // a spawn of a group that was switched off cannot be loaded, so it stays the same creature
+            if (!map->IsSpawnGroupActive(data->spawnGroupData->groupId))
+            {
+                creature->SetHomePosition(pos);
+                creature->NearTeleportTo(pos);
+                continue;
+            }
+
+            // Generate a completely new spawn with new guid, see HandleGameObjectMoveCommand
+            creature->AddObjectToRemoveList();
+
+            creature = new Creature();
+            if (!creature->LoadFromDB(data->spawnId, map, true, true))
+            {
+                delete creature;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    //move selected creature, or the spawn with this id to the given coordinates
+    static bool HandleNpcMoveCommand(ChatHandler* handler, Optional<CreatureSpawnId> spawnid, Optional<std::array<float, 4>> xyzo)
+    {
+        // four numbers without a spawn id, most likely one is missing
+        if (xyzo && !spawnid)
+            return false;
+
         Creature* creature = handler->getSelectedCreature();
         Player const* player = handler->GetSession()->GetPlayer();
         if (!player)
@@ -603,22 +713,40 @@ public:
             return false;
         }
 
-        // update position in memory
-        sObjectMgr->RemoveCreatureFromGrid(lowguid, data);
-        const_cast<CreatureData*>(data)->spawnPoint.Relocate(*player);
-        sObjectMgr->AddCreatureToGrid(lowguid, data);
+        Position pos = player->GetPosition();
+        if (xyzo)
+        {
+            pos = { (*xyzo)[0], (*xyzo)[1], (*xyzo)[2], (*xyzo)[3] };
+            if (!MapManager::IsValidMapCoord(data->mapId, pos))
+            {
+                handler->PSendSysMessage(LANG_INVALID_TARGET_COORD, pos.GetPositionX(), pos.GetPositionY(), data->mapId);
+                handler->SetSentErrorMessage(true);
+                return false;
+            }
+            pos.m_positionZ = GetGroundZ(player->GetMap(), data->phaseMask, pos);
+        }
+
+        // update position in memory, a pool or event that does not have it in the world keeps it unlisted
+        bool const listed = sObjectMgr->RemoveCreatureFromGrid(lowguid, data);
+        const_cast<CreatureData*>(data)->spawnPoint.Relocate(pos);
+        if (listed)
+            sObjectMgr->AddCreatureToGrid(lowguid, data);
 
         // update position in DB
         WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_UPD_CREATURE_POSITION);
-        stmt->setFloat(0, player->GetPositionX());
-        stmt->setFloat(1, player->GetPositionY());
-        stmt->setFloat(2, player->GetPositionZ());
-        stmt->setFloat(3, player->GetOrientation());
+        stmt->setFloat(0, pos.GetPositionX());
+        stmt->setFloat(1, pos.GetPositionY());
+        stmt->setFloat(2, pos.GetPositionZ());
+        stmt->setFloat(3, pos.GetOrientation());
         stmt->setUInt32(4, lowguid);
         WorldDatabase.Execute(stmt);
 
-        // respawn selected creature at the new location
-        if (creature)
+        if (xyzo)
+        {
+            if (!RenewCreatures(player->GetMap(), data))
+                return false;
+        }
+        else if (creature) // respawn selected creature at the new location
             creature->DespawnOrUnsummon(0s, 1s);
 
         handler->PSendSysMessage(LANG_COMMAND_CREATUREMOVED);
