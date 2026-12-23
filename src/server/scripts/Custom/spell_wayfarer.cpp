@@ -17,7 +17,11 @@ enum WayfarerSpells
 {
     SPELL_WAYFARER_MIND_DOWN            = 81109,
     SPELL_WAYFARER_HEROIC_CHARGE_BLAST  = 81111,
-    SPELL_WAYFARER_AGAINST_THE_ODDS     = 81112
+    SPELL_WAYFARER_AGAINST_THE_ODDS     = 81112,
+    SPELL_WAYFARER_STORY_TOLD           = 81160,
+    SPELL_WAYFARER_STORY_HEAL           = 81161,
+    SPELL_WAYFARER_STARLIGHT_HEAL       = 81182,
+    SPELL_DEATH_GRIP_JUMP               = 49575
 };
 
 // 81105 - Sidestep: a short dash the way the player is moving, or back when standing still
@@ -202,6 +206,152 @@ class spell_wayfarer_mind_ward : public AuraScript
     }
 };
 
+// 81126 - Hook and Haul: the target jumps to the Wayfarer, the way Death Grip does it
+class spell_wayfarer_hook_and_haul : public SpellScript
+{
+    PrepareSpellScript(spell_wayfarer_hook_and_haul);
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_DEATH_GRIP_JUMP });
+    }
+
+    SpellCastResult CheckCast()
+    {
+        Unit* caster = GetCaster();
+        if (caster->HasUnitState(UNIT_STATE_JUMPING) || caster->HasUnitMovementFlag(MOVEMENTFLAG_FALLING))
+            return SPELL_FAILED_MOVING;
+        return SPELL_CAST_OK;
+    }
+
+    void Haul(SpellEffIndex /*effIndex*/)
+    {
+        Unit* target = GetHitUnit();
+        if (target && !target->HasAuraType(SPELL_AURA_DEFLECT_SPELLS))
+            target->CastSpell(GetCaster()->GetPosition(), SPELL_DEATH_GRIP_JUMP, true);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_wayfarer_hook_and_haul::CheckCast);
+        OnEffectHitTarget += SpellEffectFn(spell_wayfarer_hook_and_haul::Haul, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// The Story Goes On (talent): takes away a blow that would kill, then heals. The heal is an Overskill for the Feats module.
+// 81160 stays as long as it cannot happen again.
+class spell_wayfarer_story_goes_on : public AuraScript
+{
+    PrepareAuraScript(spell_wayfarer_story_goes_on);
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_WAYFARER_STORY_TOLD, SPELL_WAYFARER_STORY_HEAL });
+    }
+
+    void CalcAmount(AuraEffect const* /*effect*/, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        amount = -1;        // never used up
+    }
+
+    void Absorb(AuraEffect* effect, DamageInfo& damage, uint32& absorbed)
+    {
+        absorbed = 0;
+        Unit* target = GetTarget();
+        if (target->HasAura(SPELL_WAYFARER_STORY_TOLD))
+            return;
+
+        // Shields that come after this one may save the Wayfarer without it
+        uint64 enough = target->GetHealth();
+        for (AuraEffect const* shield : target->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB))
+            if (shield->GetAmount() > 0 && (shield->GetMiscValue() & damage.GetSchoolMask()))
+                enough += shield->GetAmount();
+        if (damage.GetDamage() < enough)
+            return;
+
+        absorbed = damage.GetDamage();
+        target->CastSpell(target, SPELL_WAYFARER_STORY_TOLD, effect);
+        CastSpellExtraArgs args(effect);
+        args.AddSpellBP0(GetEffect(EFFECT_1)->GetAmount());
+        target->CastSpell(target, SPELL_WAYFARER_STORY_HEAL, args);
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_wayfarer_story_goes_on::CalcAmount, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB);
+        OnEffectAbsorb += AuraEffectAbsorbFn(spell_wayfarer_story_goes_on::Absorb, EFFECT_0);
+    }
+};
+
+// Mind over Body (talent): a part of the damage is paid with Mind, but never the Mind that keeps Mind Down away
+class spell_wayfarer_mind_over_body : public AuraScript
+{
+    PrepareAuraScript(spell_wayfarer_mind_over_body);
+
+    static constexpr int32 MIND_KEPT = 10;
+    static constexpr float HEALTH_PER_MIND = 0.005f;    // of the maximum; the text of the talent has it too
+
+    int32 _part = 0;
+
+    bool Load() override
+    {
+        _part = GetEffectInfo(EFFECT_0).CalcValue();
+        return true;
+    }
+
+    void CalcAmount(AuraEffect const* /*effect*/, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        amount = -1;        // never used up
+    }
+
+    void Absorb(AuraEffect* /*effect*/, DamageInfo& damage, uint32& absorbed)
+    {
+        absorbed = 0;
+        Unit* target = GetTarget();
+        int32 const mind = int32(target->GetPower(POWER_FOCUS)) - MIND_KEPT;
+        float const worth = target->GetMaxHealth() * HEALTH_PER_MIND;
+        if (mind <= 0 || worth <= 0.0f)
+            return;
+
+        absorbed = std::min(CalculatePct(damage.GetDamage(), _part), uint32(mind * worth));
+        target->ModifyPower(POWER_FOCUS, -std::min(mind, int32(std::ceil(absorbed / worth))));
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_wayfarer_mind_over_body::CalcAmount, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB);
+        OnEffectAbsorb += AuraEffectAbsorbFn(spell_wayfarer_mind_over_body::Absorb, EFFECT_0);
+    }
+};
+
+// Starlight Mends (talent): Star Lance heals for a part of its damage
+class spell_wayfarer_starlight_mends : public AuraScript
+{
+    PrepareAuraScript(spell_wayfarer_starlight_mends);
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_WAYFARER_STARLIGHT_HEAL });
+    }
+
+    void Mend(AuraEffect const* effect, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+        DamageInfo* damage = eventInfo.GetDamageInfo();
+        if (!damage || !damage->GetDamage())
+            return;
+
+        CastSpellExtraArgs args(effect);
+        args.AddSpellBP0(CalculatePct(damage->GetDamage(), effect->GetAmount()));
+        GetTarget()->CastSpell(GetTarget(), SPELL_WAYFARER_STARLIGHT_HEAL, args);
+    }
+
+    void Register() override
+    {
+        OnEffectProc += AuraEffectProcFn(spell_wayfarer_starlight_mends::Mend, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
 // Teaches the abilities that have a level, at that level: every ability of the Wayfarer skill that is not a talent and not
 // known from the start. The levels are in the spell records. A new ability goes on the first free button of the main bar.
 class wayfarer_learning : public PlayerScript
@@ -265,4 +415,8 @@ void AddSC_wayfarer_spell_scripts()
     RegisterSpellScript(spell_wayfarer_against_the_odds);
     RegisterSpellScript(spell_wayfarer_living_wall);
     RegisterSpellScript(spell_wayfarer_mind_ward);
+    RegisterSpellScript(spell_wayfarer_hook_and_haul);
+    RegisterSpellScript(spell_wayfarer_story_goes_on);
+    RegisterSpellScript(spell_wayfarer_mind_over_body);
+    RegisterSpellScript(spell_wayfarer_starlight_mends);
 }
