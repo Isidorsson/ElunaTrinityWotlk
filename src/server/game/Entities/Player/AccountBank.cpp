@@ -17,7 +17,6 @@
 
 #include "AccountBank.h"
 #include "Bag.h"
-#include "Bag.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
@@ -28,6 +27,8 @@
 #include "Player.h"
 #include "Timer.h"
 #include "World.h"
+#include <functional>
+#include <unordered_map>
 #include "WorldSession.h"
 #include <algorithm>
 #include <tuple>
@@ -91,7 +92,11 @@ void AccountBank::LoadFromDB(PreparedQueryResult result)
         Field* fields = result->Fetch();
         ObjectGuid::LowType const guid = fields[13].GetUInt32();
         uint32 const account = _owner->GetSession()->GetAccountId();
-        Slot* slot = GetSlot(fields[14].GetUInt8(), fields[15].GetUInt8());
+        uint16 const tab = fields[14].GetUInt16();
+        if (tab < MAX_TABS && tab >= _tabs.size())
+            _tabs.resize(tab + 1);
+
+        Slot* slot = GetSlot(tab, fields[15].GetUInt8());
         if (!slot)
         {
             TC_LOG_ERROR("entities.player.loading", "AccountBank::LoadFromDB: Account {} has item {} in a slot that does not exist, skipped.", account, guid);
@@ -151,7 +156,7 @@ void AccountBank::SaveToDB(CharacterDatabaseTransaction trans)
     }
     _discardedItems.clear();
 
-    for (uint8 tab = 0; tab < TABS; ++tab)
+    for (uint16 tab = 0; tab < _tabs.size(); ++tab)
     {
         for (uint8 i = 0; i < SLOTS_PER_TAB; ++i)
         {
@@ -165,7 +170,7 @@ void AccountBank::SaveToDB(CharacterDatabaseTransaction trans)
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ACCOUNT_BANK_ITEM);
             stmt->setUInt32(0, guid);
             stmt->setUInt32(1, _owner->GetSession()->GetAccountId());
-            stmt->setUInt8(2, tab);
+            stmt->setUInt16(2, tab);
             stmt->setUInt8(3, i);
             stmt->setUInt32(4, slot.BoundTo);
             trans->Append(stmt);
@@ -261,9 +266,31 @@ bool AccountBank::CanTake(Slot const& slot) const
     return !slot.BoundTo || slot.BoundTo == _owner->GetGUID().GetCounter() || sWorld->getBoolConfig(CONFIG_ACCOUNT_BANK_SHARE_SOULBOUND);
 }
 
-AccountBank::Slot* AccountBank::GetSlot(uint8 tab, uint8 slot)
+AccountBank::Slot* AccountBank::GetSlot(uint16 tab, uint8 slot)
 {
-    return tab < TABS && slot < SLOTS_PER_TAB ? &_tabs[tab][slot] : nullptr;
+    return tab < _tabs.size() && slot < SLOTS_PER_TAB ? &_tabs[tab][slot] : nullptr;
+}
+
+uint16 AccountBank::GrowTabs()
+{
+    auto isUsed = [](Tab const& tab) { return std::ranges::any_of(tab, [](Slot const& slot) { return slot.Object || slot.IsBlocked; }); };
+
+    std::size_t used = _tabs.size();
+    while (used && !isUsed(_tabs[used - 1]))
+        --used;
+
+    uint16 const tabs = uint16(std::min<std::size_t>(used + 1, MAX_TABS));
+    if (_tabs.size() < tabs)
+        _tabs.resize(tabs);
+
+    return tabs;
+}
+
+void AccountBank::MarkTabChanged(Slot const* slot)
+{
+    for (uint16 tab = 0; tab < _tabs.size(); ++tab)
+        if (!std::less<>()(slot, _tabs[tab].data()) && std::less<>()(slot, _tabs[tab].data() + SLOTS_PER_TAB))
+            _changedTabs.insert(tab);
 }
 
 AccountBank::Slot* AccountBank::FindSource(Packets::Request const& request)
@@ -282,7 +309,7 @@ uint32 AccountBank::GetRoomInStack(Slot const& into, Item const* item, ObjectGui
     return maximum > into.Object->GetCount() ? maximum - into.Object->GetCount() : 0;
 }
 
-AccountBank::Plan AccountBank::MakePlan(uint8 destTab, uint8 destSlot, Slot const& source, uint32 count)
+AccountBank::Plan AccountBank::MakePlan(uint16 destTab, uint8 destSlot, Slot const& source, uint32 count)
 {
     Plan plan;
     if (destSlot != ANYWHERE)
@@ -300,24 +327,30 @@ AccountBank::Plan AccountBank::MakePlan(uint8 destTab, uint8 destSlot, Slot cons
         return plan;
     }
 
-    if (destTab >= TABS)
+    Slot* free = nullptr;
+    for (Tab& tab : _tabs)
     {
-        plan.Refusal = NO_SUCH_SLOT;
-        return plan;
+        for (Slot& target : tab)
+        {
+            if (!target.Object)
+            {
+                if (!free && !target.IsBlocked)
+                    free = &target;
+            }
+            else if (uint32 const room = std::min(GetRoomInStack(target, source.Object, source.BoundTo), count - plan.Total))
+                plan.Add(target, room);
+        }
     }
 
-    Tab& tab = _tabs[destTab];
-    for (Slot& target : tab)
-        if (uint32 const room = std::min(GetRoomInStack(target, source.Object, source.BoundTo), count - plan.Total))
-            plan.Add(target, room);
+    if (plan.Total < count && !free && _tabs.size() < MAX_TABS)
+        free = &_tabs.emplace_back().front();
 
     if (plan.Total < count)
     {
-        auto target = std::ranges::find_if(tab, [](Slot const& slot) { return !slot.Object && !slot.IsBlocked; });
-        if (target != tab.end())
-            plan.Add(*target, count - plan.Total);
+        if (free)
+            plan.Add(*free, count - plan.Total);
         else
-            plan.Refusal = "That tab is full.";
+            plan.Refusal = "The account bank is full.";
     }
 
     return plan;
@@ -359,6 +392,7 @@ void AccountBank::Carry(Plan const& plan, Item* item, ObjectGuid::LowType boundT
 {
     for (Plan::Part const& part : plan.Parts)
     {
+        MarkTabChanged(part.Target);
         if (!part.Target->Object)                           // always the last part
         {
             if (item->GetCount() != part.Count)
@@ -384,7 +418,7 @@ void AccountBank::Update()
     {
         Packets::Hello hello;
         hello.Enabled = isActive;
-        hello.Tabs = TABS;
+        hello.Tabs = GrowTabs();
         hello.SlotsPerTab = SLOTS_PER_TAB;
         _owner->SendDirectMessage(hello.Write());
         _isAnnounced = isActive;
@@ -443,25 +477,20 @@ void AccountBank::TakeOverOldBank()
 bool AccountBank::TakeOver(Item* item)
 {
     Slot const source = { .Object = item, .BoundTo = GetBoundTo(item, _owner->GetGUID().GetCounter()) };
-    for (uint8 tab = 0; tab < TABS; ++tab)
+    Plan const plan = MakePlan(0, ANYWHERE, source, item->GetCount());
+    if (!plan.Refusal.empty())
+        return false;
+
+    // Not MoveItemFromInventory: that one also takes the item off the quest log, where a bank never counted
+    _owner->RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
+    RemoveItemFromUpdateQueueOf(item, _owner);
+    if (item->IsInWorld())
     {
-        Plan const plan = MakePlan(tab, ANYWHERE, source, item->GetCount());
-        if (!plan.Refusal.empty())
-            continue;
-
-        // Not MoveItemFromInventory: that one also takes the item off the quest log, where a bank never counted
-        _owner->RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
-        RemoveItemFromUpdateQueueOf(item, _owner);
-        if (item->IsInWorld())
-        {
-            item->RemoveFromWorld();
-            item->DestroyForPlayer(_owner);
-        }
-        Carry(plan, item, source.BoundTo);
-        return true;
+        item->RemoveFromWorld();
+        item->DestroyForPlayer(_owner);
     }
-
-    return false;
+    Carry(plan, item, source.BoundTo);
+    return true;
 }
 
 uint32 AccountBank::GetReagentCount(uint32 entry) const
@@ -535,8 +564,11 @@ void AccountBank::OnClientEnteredWorld()
 
 void AccountBank::HandleRequest(Packets::Request const& request, bool isAtBanker)
 {
-    if (IsRequestTooSoon() || !request.IsValid() || request.View >= TABS)
+    if (IsRequestTooSoon() || !request.IsValid())
         return;
+
+    GrowTabs();
+    _changedTabs.clear();
 
     Outcome outcome;
     if (!IsActive())
@@ -572,7 +604,7 @@ AccountBank::Outcome AccountBank::Execute(Packets::Request const& request)
         case Packets::Action::Move:
             return Move(request);
         case Packets::Action::Sort:
-            return Sort(request.Tab);
+            return Sort();
         default:
             return {};
     }
@@ -667,6 +699,7 @@ AccountBank::Outcome AccountBank::Withdraw(Packets::Request const& request)
         return Refuse(StoredItemText::Describe(result));
     }
 
+    MarkTabChanged(source);
     if (isWhole)
         Clear(*source);
     else
@@ -701,11 +734,14 @@ AccountBank::Outcome AccountBank::Move(Packets::Request const& request)
             return Refuse(plan.Refusal);
 
         std::swap(*source, *target);
+        MarkTabChanged(source);
+        MarkTabChanged(target);
         OnItemChanged(source->Object->GetGUID().GetCounter());
         OnItemChanged(target->Object->GetGUID().GetCounter());
         return {};
     }
 
+    MarkTabChanged(source);
     ObjectGuid::LowType const boundTo = source->BoundTo;
     if (plan.Total == item->GetCount())
     {
@@ -723,51 +759,56 @@ AccountBank::Outcome AccountBank::Move(Packets::Request const& request)
     return {};
 }
 
-AccountBank::Outcome AccountBank::Sort(uint8 tabId)
+AccountBank::Outcome AccountBank::Sort()
 {
-    if (tabId >= TABS)
-        return Refuse(NO_SUCH_SLOT);
-
     struct Stack
     {
         Slot Content;
+        Slot const* From = nullptr;
         std::string Name;
     };
 
-    Tab& tab = _tabs[tabId];
     std::vector<Stack> stacks;
-    for (Slot& slot : tab)
+    std::unordered_map<uint32 /*entry*/, std::vector<std::size_t>> stacksByEntry;
+    for (Tab& tab : _tabs)
     {
-        if (!slot.Object)
-            continue;
-
-        uint32 const count = slot.Object->GetCount();
-        uint32 left = count;
-        for (Stack const& stack : stacks)
+        for (Slot& slot : tab)
         {
-            uint32 const moved = std::min(GetRoomInStack(stack.Content, slot.Object, slot.BoundTo), left);
-            if (!moved)
+            if (!slot.Object)
                 continue;
 
-            stack.Content.Object->SetCount(stack.Content.Object->GetCount() + moved);
-            MarkChanged(stack.Content.Object);
-            left -= moved;
-        }
+            uint32 const count = slot.Object->GetCount();
+            uint32 left = count;
+            std::vector<std::size_t>& same = stacksByEntry[slot.Object->GetEntry()];
+            for (std::size_t index : same)
+            {
+                Slot const& into = stacks[index].Content;
+                uint32 const moved = std::min(GetRoomInStack(into, slot.Object, slot.BoundTo), left);
+                if (!moved)
+                    continue;
 
-        Slot content = { .Object = slot.Object, .BoundTo = slot.BoundTo };
-        Clear(slot);
-        if (!left)
-        {
-            Discard(content.Object);
-            continue;
-        }
+                into.Object->SetCount(into.Object->GetCount() + moved);
+                MarkChanged(into.Object);
+                MarkTabChanged(stacks[index].From);
+                left -= moved;
+            }
 
-        if (left != count)
-        {
-            content.Object->SetCount(left);
-            MarkChanged(content.Object);
+            if (left != count)
+                MarkTabChanged(&slot);
+            if (!left)
+            {
+                Discard(Clear(slot));
+                continue;
+            }
+
+            if (left != count)
+            {
+                slot.Object->SetCount(left);
+                MarkChanged(slot.Object);
+            }
+            same.push_back(stacks.size());
+            stacks.push_back({ .Content = { .Object = slot.Object, .BoundTo = slot.BoundTo }, .From = &slot, .Name = StoredItemText::GetDisplayName(slot.Object, _owner->GetSession()) });
         }
-        stacks.push_back({ .Content = content, .Name = StoredItemText::GetDisplayName(content.Object, _owner->GetSession()) });
     }
 
     std::ranges::sort(stacks, [](Stack const& left, Stack const& right)
@@ -782,19 +823,31 @@ AccountBank::Outcome AccountBank::Sort(uint8 tabId)
     });
 
     // There are never fewer slots than before: a blocked one had no item that is sorted here
-    auto target = tab.begin();
-    for (Stack const& stack : stacks)
+    auto next = stacks.begin();
+    for (uint16 tab = 0; tab < _tabs.size(); ++tab)
     {
-        while (target->IsBlocked)
-            ++target;
+        for (Slot& slot : _tabs[tab])
+        {
+            if (slot.IsBlocked)
+                continue;
 
-        Put(*target++, stack.Content.Object, stack.Content.BoundTo);
+            Slot const content = next != stacks.end() ? next->Content : Slot();
+            // Only what has another place is saved: a large bank that is nearly in order stays quick to sort
+            if (content.Object && next->From != &slot)
+                OnItemChanged(content.Object->GetGUID().GetCounter());
+            if (slot.Object != content.Object)
+                _changedTabs.insert(tab);
+
+            slot = content;
+            if (next != stacks.end())
+                ++next;
+        }
     }
 
     return {};
 }
 
-void AccountBank::SendTab(uint32 requestId, uint8 tabId, Outcome const& outcome) const
+void AccountBank::SendTab(uint32 requestId, uint16 tabId, Outcome const& outcome)
 {
     Packets::Tab packet;
     packet.RequestID = requestId;
@@ -804,7 +857,12 @@ void AccountBank::SendTab(uint32 requestId, uint8 tabId, Outcome const& outcome)
 
     if (IsActive())
     {
-        for (uint8 i = 0; i < SLOTS_PER_TAB; ++i)
+        packet.Tabs = GrowTabs();
+        packet.Changed = _changedTabs;
+        VisitItems([&packet](Item const*) { ++packet.Stacks; });
+
+        // The tab can be gone by now, with the last item in it
+        for (uint8 i = 0; i < SLOTS_PER_TAB && tabId < packet.Tabs; ++i)
         {
             Slot const& slot = _tabs[tabId][i];
             Item const* item = slot.Object;
@@ -817,6 +875,7 @@ void AccountBank::SendTab(uint32 requestId, uint8 tabId, Outcome const& outcome)
             row.Entry = item->GetEntry();
             row.Count = item->GetCount();
             row.Quality = uint8(item->GetTemplate()->GetQuality());
+            row.Category = uint8(StoredItemText::GetCategory(item->GetTemplate()));
             row.Soulbound = item->IsSoulBound();
             row.CanTake = CanTake(slot);
             row.Durability = item->GetUInt32Value(ITEM_FIELD_DURABILITY);

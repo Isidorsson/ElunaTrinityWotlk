@@ -20,6 +20,7 @@
 
 #include "Packet.h"
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ namespace WorldPackets
 {
     namespace AccountBank
     {
-        constexpr uint8 PROTOCOL_VERSION = 1;
+        constexpr uint8 PROTOCOL_VERSION = 2;
 
         enum class Action : uint8
         {
@@ -61,26 +62,26 @@ namespace WorldPackets
             uint8 Version = 0;
             AccountBank::Action Action = AccountBank::Action::Open;
             uint32 RequestID = 0;                           ///< never 0
-            uint8 View = 0;                                 ///< the tab to answer with
-            uint8 Tab = 0;
+            uint16 View = 0;                                ///< the tab to answer with
+            uint16 Tab = 0;
             uint8 Slot = 0;
             uint32 ItemLowGUID = 0;
             uint32 Count = 0;                               ///< 0: all
             uint8 Bag = 0;
             uint8 BagSlot = 0;
-            uint8 DestTab = 0;
-            uint8 DestSlot = 0;
+            uint16 DestTab = 0;
+            uint8 DestSlot = 0;                             ///< 255: anywhere in the bank
         };
 
         class Hello final : public ServerPacket
         {
         public:
-            Hello() : ServerPacket(SMSG_ACCOUNT_BANK, 5) { }
+            Hello() : ServerPacket(SMSG_ACCOUNT_BANK, 6) { }
 
             WorldPacket const* Write() override;
 
             bool Enabled = false;
-            uint8 Tabs = 0;
+            uint16 Tabs = 0;
             uint8 SlotsPerTab = 0;
         };
 
@@ -91,6 +92,7 @@ namespace WorldPackets
             uint32 Entry = 0;
             uint32 Count = 0;
             uint8 Quality = 0;
+            uint8 Category = 0;     ///< of DigitalStorage::Category, for the filters: the client may not know the item
             bool Soulbound = false;
             bool CanTake = false;
             uint32 Durability = 0;
@@ -109,9 +111,12 @@ namespace WorldPackets
             WorldPacket const* Write() override;
 
             uint32 RequestID = 0;
-            uint8 TabId = 0;
+            uint16 TabId = 0;
+            uint16 Tabs = 0;                                ///< how many there are now: the bank grows
+            uint32 Stacks = 0;                              ///< in all tabs
             AccountBank::Status Status = AccountBank::Status::Ok;
             std::string Message;
+            std::set<uint16> Changed;                       ///< tabs that are not what they were before the request
             std::vector<TabRow> Rows;                       ///< only filled slots
         };
 

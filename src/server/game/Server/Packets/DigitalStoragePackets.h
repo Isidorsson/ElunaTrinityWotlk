@@ -30,6 +30,7 @@ namespace WorldPackets
     {
         constexpr uint8 PROTOCOL_VERSION = 1;
         constexpr std::size_t MAX_TEXT_LENGTH = 80;
+        constexpr uint32 UNLIMITED = 0xFFFFFFFF;            ///< as the capacity of a page
 
         enum class Action : uint8
         {

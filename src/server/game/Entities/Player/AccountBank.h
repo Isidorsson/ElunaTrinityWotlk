@@ -22,7 +22,9 @@
 #include "DatabaseEnvFwd.h"
 #include "ObjectGuid.h"
 #include <array>
+#include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -37,8 +39,9 @@ class Player;
 class TC_GAME_API AccountBank
 {
 public:
-    static constexpr uint8 TABS = 8;
     static constexpr uint8 SLOTS_PER_TAB = 252;
+    /// The bank gets another tab whenever the last one is used. This is over a million slots, only there to refuse nonsense in the database.
+    static constexpr uint16 MAX_TABS = 4000;
 
     explicit AccountBank(Player* owner);
     ~AccountBank();
@@ -116,12 +119,16 @@ private:
     bool CanTake(Slot const& slot) const;
 
     /// Returns nullptr if there is no such place.
-    Slot* GetSlot(uint8 tab, uint8 slot);
+    Slot* GetSlot(uint16 tab, uint8 slot);
+    /// Keeps one empty tab behind the last one in use. Returns how many tabs the client can see.
+    uint16 GrowTabs();
     /// Returns nullptr if the item is not in the place where the client saw it.
     Slot* FindSource(WorldPackets::AccountBank::Request const& request);
 
     static uint32 GetRoomInStack(Slot const& into, Item const* item, ObjectGuid::LowType boundTo);
-    Plan MakePlan(uint8 destTab, uint8 destSlot, Slot const& source, uint32 count);
+    /// Without a slot it goes anywhere in the bank.
+    Plan MakePlan(uint16 destTab, uint8 destSlot, Slot const& source, uint32 count);
+    void MarkTabChanged(Slot const* slot);
 
     void OnItemChanged(ObjectGuid::LowType guid);
 
@@ -131,7 +138,7 @@ private:
     /// The item is in no slot any more and is deleted from the database with the next save.
     void Discard(Item* item);
     void Carry(Plan const& plan, Item* item, ObjectGuid::LowType boundTo);
-    /// Returns false, and moves nothing, if no tab has a place for all of it.
+    /// Returns false, and moves nothing, if there is no place for all of it.
     bool TakeOver(Item* item);
 
     // Requests
@@ -139,16 +146,17 @@ private:
     Outcome Deposit(WorldPackets::AccountBank::Request const& request);
     Outcome Withdraw(WorldPackets::AccountBank::Request const& request);
     Outcome Move(WorldPackets::AccountBank::Request const& request);
-    Outcome Sort(uint8 tabId);
+    Outcome Sort();
 
     void ForgetCharacter(ObjectGuid::LowType playerGuid, bool keepItems);
     void SendReagentCounts();
-    void SendTab(uint32 requestId, uint8 tabId, Outcome const& outcome) const;
+    void SendTab(uint32 requestId, uint16 tabId, Outcome const& outcome);
     bool IsRequestTooSoon();
 
     Player* const _owner;
     bool _isLoaded;
-    std::array<Tab, TABS> _tabs;
+    std::deque<Tab> _tabs;                                  ///< a deque, because slots are pointed at while it grows
+    std::set<uint16> _changedTabs;                          ///< by the request that is carried out
 
     // Changes since the last save
     std::unordered_set<ObjectGuid::LowType> _changedItems;  ///< also those that left

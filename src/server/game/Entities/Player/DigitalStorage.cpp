@@ -34,6 +34,7 @@
 #include "Util.h"
 #include "World.h"
 #include "WorldSession.h"
+#include <limits>
 
 namespace Packets = WorldPackets::DigitalStorage;
 using namespace StoredItemText;
@@ -73,24 +74,6 @@ namespace
                 for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                     if (Item* item = bag->GetItemByPos(slot))
                         visit(item);
-    }
-
-    Packets::Category GetCategory(ItemTemplate const* itemTemplate)
-    {
-        switch (itemTemplate->GetClass())
-        {
-            case ITEM_CLASS_WEAPON:
-            case ITEM_CLASS_ARMOR:
-                return Packets::Category::Equipment;
-            case ITEM_CLASS_CONSUMABLE:
-                return Packets::Category::Consumable;
-            case ITEM_CLASS_TRADE_GOODS:
-            case ITEM_CLASS_REAGENT:
-            case ITEM_CLASS_GEM:
-                return Packets::Category::Material;
-            default:
-                return Packets::Category::Other;
-        }
     }
 
     ItemEffect const* GetUseEffect(ItemTemplate const* itemTemplate)
@@ -142,6 +125,24 @@ namespace
 
 namespace StoredItemText
 {
+Packets::Category GetCategory(ItemTemplate const* itemTemplate)
+{
+    switch (itemTemplate->GetClass())
+    {
+        case ITEM_CLASS_WEAPON:
+        case ITEM_CLASS_ARMOR:
+            return Packets::Category::Equipment;
+        case ITEM_CLASS_CONSUMABLE:
+            return Packets::Category::Consumable;
+        case ITEM_CLASS_TRADE_GOODS:
+        case ITEM_CLASS_REAGENT:
+        case ITEM_CLASS_GEM:
+            return Packets::Category::Material;
+        default:
+            return Packets::Category::Other;
+    }
+}
+
     std::string GetDisplayName(Item const* item, WorldSession const* session)
     {
         std::string name = item->GetTemplate()->GetName(session->GetSessionDbLocaleIndex());
@@ -396,13 +397,24 @@ bool DigitalStorage::IsOwnerBusy() const
     return !_owner->IsAlive() || _owner->GetTradeData() || _owner->IsBeingTeleported() || _owner->IsNonMeleeSpellCast(false, false, true);
 }
 
+bool DigitalStorage::IsUnlimited()
+{
+    return !sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_INITIAL_SLOTS);
+}
+
 uint32 DigitalStorage::GetFreeStacks() const
 {
+    if (IsUnlimited())
+        return std::numeric_limits<uint32>::max();
+
     return _stacks.size() < _capacity ? _capacity - uint32(_stacks.size()) : 0;
 }
 
 uint32 DigitalStorage::GetNextUpgradeSlots() const
 {
+    if (IsUnlimited())
+        return 0;
+
     uint32 const maximum = sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_MAXIMUM_SLOTS);
     return _capacity < maximum ? std::min(sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_UPGRADE_SLOTS), maximum - _capacity) : 0;
 }
@@ -496,7 +508,7 @@ bool DigitalStorage::MakeRoom(ItemTemplate const* incoming, uint32 count, Item c
     // Materials are missed the least and equipment the most, grey things before blue ones
     auto getRank = [](Item const* item)
     {
-        Packets::Category const category = GetCategory(item->GetTemplate());
+        Packets::Category const category = StoredItemText::GetCategory(item->GetTemplate());
         uint8 const group = category == Packets::Category::Material ? 0 : category == Packets::Category::Equipment ? 2 : 1;
         return std::make_pair(group, item->GetTemplate()->GetQuality());
     };
@@ -1310,7 +1322,7 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
         return;
     }
 
-    page.Capacity = _capacity;
+    page.Capacity = IsUnlimited() ? Packets::UNLIMITED : _capacity;
     page.Used = uint32(_stacks.size());
     page.UpgradeSlots = GetNextUpgradeSlots();
     page.UpgradePrice = page.UpgradeSlots ? sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_UPGRADE_COST) : 0;
@@ -1334,7 +1346,7 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
     candidates.reserve(_stacks.size());
     for (auto const& [guid, stack] : _stacks)
     {
-        Candidate candidate{ .Guid = guid, .Stored = &stack, .Template = stack.Object->GetTemplate(), .Category = GetCategory(stack.Object->GetTemplate()), .Name = GetDisplayName(stack.Object, session),
+        Candidate candidate{ .Guid = guid, .Stored = &stack, .Template = stack.Object->GetTemplate(), .Category = StoredItemText::GetCategory(stack.Object->GetTemplate()), .Name = GetDisplayName(stack.Object, session),
             .Favorite = _favorites.contains(stack.Object->GetEntry()) };
         if (_browse->Category == Packets::Category::Favorite ? !_favorites.contains(stack.Object->GetEntry()) : _browse->Category != Packets::Category::All && _browse->Category != candidate.Category)
             continue;

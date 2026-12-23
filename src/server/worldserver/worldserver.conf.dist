@@ -3360,9 +3360,10 @@ DigitalStorage.Enable = 1
 #
 #    DigitalStorage.InitialSlots
 #        Description: Number of stacks every character can store without paying.
-#        Default:     256
+#        Default:     0   - (No limit, the three settings below do nothing)
+#                     256 - (256 stacks, more can be bought)
 
-DigitalStorage.InitialSlots = 256
+DigitalStorage.InitialSlots = 0
 
 #
 #    DigitalStorage.MaximumSlots

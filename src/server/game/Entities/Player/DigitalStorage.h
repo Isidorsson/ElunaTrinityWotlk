@@ -45,6 +45,8 @@ namespace StoredItemText
     std::string GetLink(Item const* item, uint8 level);
     std::string GetIconName(ItemTemplate const* itemTemplate);
     std::string_view Describe(InventoryResult result);
+    /// The filter of the window that an item belongs to.
+    WorldPackets::DigitalStorage::Category GetCategory(ItemTemplate const* itemTemplate);
 }
 
 /// Items of a player that have no bag slot. They are the same Item objects as in the bags and count as carried,
@@ -148,6 +150,8 @@ private:
     static Outcome Refuse(std::string_view message);
 
     bool IsActive() const;
+    /// The size that was bought is kept meanwhile, for when there is a limit again.
+    static bool IsUnlimited();
     uint32 GetFreeStacks() const;
     uint32 GetNextUpgradeSlots() const;
 

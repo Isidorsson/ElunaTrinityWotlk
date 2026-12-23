@@ -57,7 +57,7 @@ namespace WorldPackets
             _worldPacket << uint8(PROTOCOL_VERSION);
             _worldPacket << uint8(MessageType::Hello);
             _worldPacket << uint8(Enabled);
-            _worldPacket << uint8(Tabs);
+            _worldPacket << uint16(Tabs);
             _worldPacket << uint8(SlotsPerTab);
 
             return &_worldPacket;
@@ -70,6 +70,7 @@ namespace WorldPackets
             data << uint32(row.Entry);
             data << uint32(row.Count);
             data << uint8(row.Quality);
+            data << uint8(row.Category);
             data << uint8(row.Soulbound);
             data << uint8(row.CanTake);
             data << uint32(row.Durability);
@@ -87,9 +88,15 @@ namespace WorldPackets
             _worldPacket << uint8(PROTOCOL_VERSION);
             _worldPacket << uint8(MessageType::Tab);
             _worldPacket << uint32(RequestID);
-            _worldPacket << uint8(TabId);
+            _worldPacket << uint16(TabId);
+            _worldPacket << uint16(Tabs);
+            _worldPacket << uint32(Stacks);
             _worldPacket << uint8(Status);
             _worldPacket << Message;
+            _worldPacket << uint16(Changed.size());
+            for (uint16 tab : Changed)
+                _worldPacket << uint16(tab);
+
             _worldPacket << uint8(Rows.size());
             for (TabRow const& row : Rows)
                 _worldPacket << row;

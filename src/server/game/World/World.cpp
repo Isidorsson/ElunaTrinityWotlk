@@ -1482,7 +1482,7 @@ void World::LoadConfigSettings(bool reload)
     m_bool_configs[CONFIG_DIGITAL_STORAGE_ENABLE] = sConfigMgr->GetBoolDefault("DigitalStorage.Enable", true);
     // the message with the stored counts numbers its entries with 16 bits
     m_int_configs[CONFIG_DIGITAL_STORAGE_MAXIMUM_SLOTS] = std::clamp(sConfigMgr->GetIntDefault("DigitalStorage.MaximumSlots", 10000), 1, 65535);
-    m_int_configs[CONFIG_DIGITAL_STORAGE_INITIAL_SLOTS] = std::clamp(sConfigMgr->GetIntDefault("DigitalStorage.InitialSlots", 256), 1, int32(m_int_configs[CONFIG_DIGITAL_STORAGE_MAXIMUM_SLOTS]));
+    m_int_configs[CONFIG_DIGITAL_STORAGE_INITIAL_SLOTS] = std::clamp(sConfigMgr->GetIntDefault("DigitalStorage.InitialSlots", 0), 0, int32(m_int_configs[CONFIG_DIGITAL_STORAGE_MAXIMUM_SLOTS]));
     m_int_configs[CONFIG_DIGITAL_STORAGE_UPGRADE_SLOTS] = std::max(sConfigMgr->GetIntDefault("DigitalStorage.UpgradeSlots", 256), 0);
     m_int_configs[CONFIG_DIGITAL_STORAGE_UPGRADE_COST] = std::max(sConfigMgr->GetIntDefault("DigitalStorage.UpgradeCost", 1000000), 0);
     m_bool_configs[CONFIG_ACCOUNT_BANK_ENABLE] = sConfigMgr->GetBoolDefault("AccountBank.Enable", true);
