@@ -197,7 +197,7 @@ class spell_wayfarer_mind_ward : public AuraScript
         canBeRecalculated = false;
         if (Unit* caster = GetCaster())
             amount += int32(caster->GetLevel() * PER_LEVEL + caster->GetTotalAttackPowerValue(BASE_ATTACK) * PER_ATTACK_POWER
-                + caster->SpellBaseDamageBonusDone(GetSpellInfo()->GetSchoolMask()) * PER_SPELL_POWER);
+                + caster->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_ARCANE) * PER_SPELL_POWER);     // the spell itself is Physical
     }
 
     void Register() override
