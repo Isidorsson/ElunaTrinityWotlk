@@ -390,6 +390,13 @@ void InstanceSaveManager::LoadResetTimes()
         if (!mapDiff->RaidDuration)
             continue;
 
+        // MapDifficulty.dbc can still list a map that was taken out of Map.dbc
+        if (!sMapStore.LookupEntry(mapid))
+        {
+            TC_LOG_ERROR("misc", "InstanceSaveManager::LoadResetTimes: MapDifficulty.dbc has a reset time for map {} (difficulty {}), which is not in Map.dbc. It is skipped.", mapid, static_cast<uint32>(difficulty));
+            continue;
+        }
+
         // the reset_delay must be at least one day
         uint32 period = uint32(((mapDiff->RaidDuration * sWorld->getRate(RATE_INSTANCE_RESET_TIME)) / float(DAY)) * float(DAY));
         if (period < DAY)
@@ -624,7 +631,7 @@ void InstanceSaveManager::_ResetOrWarnAll(uint32 mapid, Difficulty difficulty, b
 {
     // global reset for all instances of the given map
     MapEntry const* mapEntry = sMapStore.LookupEntry(mapid);
-    if (!mapEntry->Instanceable())
+    if (!mapEntry || !mapEntry->Instanceable())
         return;
     TC_LOG_DEBUG("misc", "InstanceSaveManager::ResetOrWarnAll: Processing map {} ({}) on difficulty {} (warn? {})", mapEntry->MapName[0], mapid, static_cast<uint32>(difficulty), warn);
 
