@@ -512,16 +512,21 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_UPD_DIGITAL_STORAGE_FAVORITE_FACTION_CHANGE, "UPDATE IGNORE character_digital_storage_favorite SET entry = ? WHERE entry = ? AND guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_INVENTORY_GROUP_ITEM_FACTION_CHANGE, "UPDATE IGNORE character_inventory_group_item SET entry = ? WHERE entry = ? AND guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_INVENTORY_PLACE_FACTION_CHANGE, "UPDATE IGNORE character_inventory_place SET entry = ? WHERE entry = ? AND item = 0 AND guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_INVENTORY_SLOT_FACTION_CHANGE, "UPDATE IGNORE character_inventory_slot SET entry = ? WHERE entry = ? AND guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_DIGITAL_STORAGE_CLEAR_TAGS, "UPDATE character_digital_storage_item SET tag = '' WHERE guid = ? AND tag <> ''", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_INVENTORY_GROUPS, "SELECT id, name FROM character_inventory_group WHERE guid = ? ORDER BY position, id", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_INVENTORY_GROUP_ITEMS, "SELECT entry, group_id FROM character_inventory_group_item WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_INVENTORY_PLACES, "SELECT entry, item, position FROM character_inventory_place WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_INVENTORY_SLOTS, "SELECT item, entry, slot FROM character_inventory_slot WHERE guid = ?", CONNECTION_ASYNC);
+    // from versions without slots, only read until the character has some
+    PrepareStatement(CHAR_SEL_INVENTORY_PLACES, "SELECT entry, item FROM character_inventory_place p WHERE guid = ? AND NOT EXISTS (SELECT 1 FROM character_inventory_slot s WHERE s.guid = p.guid) "
+        "ORDER BY position, entry, item", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_INVENTORY_GROUP, "REPLACE INTO character_inventory_group (guid, id, name, position) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_INVENTORY_GROUP, "DELETE FROM character_inventory_group WHERE guid = ? AND id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_INVENTORY_GROUPS, "DELETE FROM character_inventory_group WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_INVENTORY_GROUP_ITEM, "REPLACE INTO character_inventory_group_item (guid, entry, group_id) VALUES (?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_INVENTORY_GROUP_ITEM, "DELETE FROM character_inventory_group_item WHERE guid = ? AND entry = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_INVENTORY_GROUP_ITEMS, "DELETE FROM character_inventory_group_item WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_INVENTORY_SLOTS, "DELETE FROM character_inventory_slot WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_INVENTORY_PLACES, "DELETE FROM character_inventory_place WHERE guid = ?", CONNECTION_ASYNC);
     // the last column is not null if the item is also somewhere else
     PrepareStatement(CHAR_SEL_ACCOUNT_BANK_ITEMS, "SELECT " SelectItemInstanceContent ", ab.item, ab.tab, ab.slot, ab.bound_guid, COALESCE(ci.item, ds.item, mi.item_guid, ah.itemguid, gbi.item_guid) "

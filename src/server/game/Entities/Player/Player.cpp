@@ -17692,7 +17692,7 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
 
     std::vector<Item*> const homelessItems = _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
     _digitalStorage->LoadArrangementFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUPS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUP_ITEMS),
-        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_PLACES));
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_SLOTS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_PLACES));
     _digitalStorage->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_ITEMS),
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES));
     _PlaceHomelessItems(homelessItems);

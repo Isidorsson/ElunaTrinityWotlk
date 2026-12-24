@@ -20,19 +20,17 @@
 
 #include "DatabaseEnvFwd.h"
 #include "Define.h"
+#include "InventorySlotMap.h"
 #include "ObjectGuid.h"
 #include "Optional.h"
-#include <map>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 struct ItemTemplate;
 
-/// The order and the groups a player gave the inventory. It only knows what an item is called here, not where it is,
-/// so nothing that is moved, worn or put in a bank loses its place.
+/// The groups a player gave the inventory, and the slots in them. It has to be told what is in the list and never moves an item itself.
 class TC_GAME_API InventoryArrangement
 {
 public:
@@ -41,14 +39,14 @@ public:
     /// The part of the list with everything that is in no group.
     static constexpr uint8 NO_GROUP = 0;
 
-    /// What has a place of its own. Stacks that can be joined share the place of their entry, everything else has one by its GUID.
-    /// One of the two numbers is always 0.
-    struct Key
-    {
-        uint32 Entry = 0;
-        ObjectGuid::LowType Item = 0;
+    using ListedItem = InventorySlotMap::ListedItem;
+    /// GUIDs by equipment slot, 0 where nothing is worn.
+    using WornItems = std::vector<ObjectGuid::LowType>;
 
-        bool operator==(Key const& right) const = default;
+    enum class PlaceResult : uint8
+    {
+        Ok,
+        TooFar                                              ///< too many empty slots behind the last item
     };
 
     struct Group
@@ -58,11 +56,10 @@ public:
     };
 
     static bool IsMergeable(ItemTemplate const* itemTemplate);
-    static Key GetKey(ItemTemplate const* itemTemplate, ObjectGuid::LowType guid);
     /// Removes what would break links in the chat (|), a character dump (\) or the layout.
     static std::string CleanName(std::string const& text);
 
-    void LoadFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult places);
+    void LoadFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult slots, PreparedQueryResult oldPlaces);
     void SaveToDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType playerGuid);
     static void DeleteFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType playerGuid);
     bool HasUnsavedChanges() const;
@@ -71,44 +68,57 @@ public:
     std::vector<Group> const& GetGroups() const { return _groups; }
     bool HasGroup(uint8 id) const { return FindGroup(id) != _groups.end(); }
     uint8 GetGroupOf(uint32 entry) const;
+    /// All items of the entry go to the first free slots there. Nothing happens if they are in that group already.
     void SetGroupOf(uint32 entry, uint8 id);
     /// The last one of the list. Returns NO_GROUP if there are too many.
     uint8 AddGroup(std::string name);
     void RenameGroup(uint8 id, std::string name);
+    /// The items go to the first free slots of what is in no group.
     void DeleteGroup(uint8 id);
     /// NO_GROUP: behind all others.
     void MoveGroup(uint8 id, uint8 before);
 
-    // Places
-    bool HasOwnOrder() const { return !_places.empty(); }
-    Optional<int64> GetPlace(Key key) const;
-    /// Behind everything else, and with that at the end of its group too.
-    void PlaceLast(Key key);
-    void PlaceBefore(Key key, Key other);
-    /// These come first from now on. What is not among them follows in the order it had.
-    void SetOrder(std::vector<Key> const& keys);
+    // Slots
+    InventorySlotMap const& GetSlots() const { return _slots; }
+    /// False until the items get their slots for the first time.
+    bool HasSlots() const { return _hasSlots; }
+    /// Number in the own order of versions without slots, only until there are slots.
+    Optional<uint32> GetOldPlace(ListedItem const& item) const;
+    void SetWorn(WornItems worn) { _worn = std::move(worn); }
+    /// What came into the list gets a slot, and what left it gives its slot away. Both can name items for which nothing changed.
+    void Update(std::vector<ListedItem> const& listed, std::vector<ObjectGuid::LowType> const& gone, WornItems worn, bool areNewLast);
+    /// All items of the list. They get the first slots of their groups in this order.
+    void SetOrder(std::vector<ListedItem> const& items);
+    /// For an item of the list. What lies there changes places with it, or makes room if it is in another group.
+    PlaceResult Place(ListedItem const& item, uint8 group, uint32 slot);
+    /// For an item that is not in the list now: it gets this slot when it comes, if nothing lies there.
+    PlaceResult PlaceLater(ListedItem const& item, uint8 group, uint32 slot);
 
 private:
-    struct KeyHash
-    {
-        std::size_t operator()(Key const& key) const { return std::hash<uint64>()(uint64(key.Entry) << 32 | key.Item); }
-    };
-
     std::vector<Group>::const_iterator FindGroup(uint8 id) const;
     void MarkOrderOfGroupsChanged();
 
-    void SetPlace(Key key, int64 position);
-    void Renumber();
+    /// For another group than the one the entry is in.
+    std::vector<ListedItem> ChangeGroup(uint32 entry, uint8 id);
+    void PutInFirstFree(std::vector<ListedItem> const& items, Optional<uint32> except = {});
+    void UseSavedSlots(std::vector<ListedItem> const& listed);
+    /// The slot of what the player put on instead of this item.
+    Optional<uint32> GetSlotOfSuccessor(ListedItem const& item, WornItems const& worn, uint32 lastMemory) const;
 
     std::vector<Group> _groups;
     std::unordered_map<uint32 /*entry*/, uint8> _groupByEntry;
-    std::unordered_map<Key, int64, KeyHash> _places;
-    std::map<int64, Key> _keysByPlace;
+    InventorySlotMap _slots;
+    bool _hasSlots = false;
+    WornItems _worn;                                        ///< when the slots were brought up to date the last time
+
+    // From the database, until the list is built for the first time
+    std::vector<InventorySlotMap::Row> _savedSlots;
+    std::unordered_map<uint32 /*entry*/, uint32> _oldPlacesByEntry;
+    std::unordered_map<ObjectGuid::LowType, uint32> _oldPlacesByItem;
 
     // Changes since the last save
     std::unordered_set<uint8> _changedGroups;               ///< also those that are gone
     std::unordered_set<uint32 /*entry*/> _changedMembers;   ///< also those that left their group
-    std::unordered_set<Key, KeyHash> _changedPlaces;
 };
 
 #endif // TRINITY_INVENTORYARRANGEMENT_H

@@ -16,6 +16,7 @@
  */
 
 #include "DigitalStorage.h"
+#include "AccountBank.h"
 #include "DatabaseEnv.h"
 #include "Item.h"
 #include "Player.h"
@@ -30,9 +31,9 @@ namespace
 {
     constexpr std::string_view GROUP_IS_GONE = "That group is no longer there.";
 
-    InventoryArrangement::Key GetKey(Item const* item)
+    InventoryArrangement::ListedItem ToListed(Item const* item)
     {
-        return InventoryArrangement::GetKey(item->GetTemplate(), item->GetGUID().GetCounter());
+        return { .Guid = item->GetGUID().GetCounter(), .Entry = item->GetEntry() };
     }
 }
 
@@ -53,14 +54,21 @@ bool DigitalStorage::IsArranging(Packets::Action action)
 
 DigitalStorage::Outcome DigitalStorage::Arrange(Packets::Request const& request)
 {
-    if (request.Action == Packets::Action::KeepOrder)
-    {
-        KeepOrder();
-        return {};
-    }
+    // the player means the slots as they are now
+    UpdateSlots();
 
-    if (request.Action == Packets::Action::MoveGroup)
-        return MoveGroup(request.Count, request.ItemLowGUID);
+    switch (request.Action)
+    {
+        case Packets::Action::KeepOrder:
+            KeepOrder(request.Sort, request.HasFlag(Packets::RequestFlags::Reverse));
+            return {};
+        case Packets::Action::MoveGroup:
+            return MoveGroup(request.Count, request.ItemLowGUID);
+        case Packets::Action::Place:
+            return Place(request.ItemLowGUID, request.DestBag, request.Count);
+        default:
+            break;
+    }
 
     // a new group can be made without an item
     bool const isGroupSaved = request.Action == Packets::Action::SaveGroup;
@@ -71,29 +79,40 @@ DigitalStorage::Outcome DigitalStorage::Arrange(Packets::Request const& request)
     if (isGroupSaved)
         return SaveGroup(request.Count, request.Text, item);
 
-    if (request.Action == Packets::Action::SetGroup)
-        return SetGroup(item, request.Count);
-
-    Item const* before = FindListed(request.Count);
-    return before ? Place(item, before) : Refuse(ITEM_IS_GONE);
+    return SetGroup(item, request.Count);
 }
 
-DigitalStorage::Outcome DigitalStorage::Place(Item const* item, Item const* before)
+DigitalStorage::Outcome DigitalStorage::Place(ObjectGuid::LowType guid, uint32 group, uint32 slot)
 {
-    InventoryArrangement::Key const key = GetKey(item);
-    InventoryArrangement::Key const other = GetKey(before);
-    if (key == other)
-        return {};
+    if (group != InventoryArrangement::NO_GROUP && !HasGroup(group))
+        return Refuse(GROUP_IS_GONE);
 
-    // The first own order is the one the player sees
-    if (_arrangement.HasOwnOrder())
-        PlaceNewItems();
-    else
-        KeepOrder();
+    Item const* item = FindListed(guid);
+    bool const isListed = item != nullptr;
+    if (!isListed)
+        item = FindElsewhere(guid);
+    if (!item)
+        return Refuse(ITEM_IS_GONE);
 
-    _arrangement.PlaceBefore(key, other);
-    _arrangement.SetGroupOf(item->GetEntry(), _arrangement.GetGroupOf(before->GetEntry()));
-    return {};
+    InventoryArrangement::PlaceResult const result = isListed ? _arrangement.Place(ToListed(item), uint8(group), slot) : _arrangement.PlaceLater(ToListed(item), uint8(group), slot);
+    return result == InventoryArrangement::PlaceResult::Ok ? Outcome() : Refuse("That is too far away from your other items.");
+}
+
+Item const* DigitalStorage::FindElsewhere(ObjectGuid::LowType guid) const
+{
+    if (Item const* item = _owner->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(guid)))
+        return item->GetEntry() != INVENTORY_BAG ? item : nullptr;
+
+    if (!_owner->GetAccountBank()->IsActive())
+        return nullptr;
+
+    Item const* found = nullptr;
+    _owner->GetAccountBank()->VisitItems([&](Item const* item)
+    {
+        if (item->GetGUID().GetCounter() == guid)
+            found = item;
+    });
+    return found;
 }
 
 DigitalStorage::Outcome DigitalStorage::SetGroup(Item const* item, uint32 group)
@@ -101,26 +120,7 @@ DigitalStorage::Outcome DigitalStorage::SetGroup(Item const* item, uint32 group)
     if (group != InventoryArrangement::NO_GROUP && !HasGroup(group))
         return Refuse(GROUP_IS_GONE);
 
-    uint32 const entry = item->GetEntry();
-    _arrangement.SetGroupOf(entry, uint8(group));
-    if (!_arrangement.HasOwnOrder())
-        return {};
-
-    // All items of this kind come along. What can be worn has a place for each of them, and they stay in their order.
-    PlaceNewItems();
-    std::map<int64, InventoryArrangement::Key> keys;
-    VisitListed([&](Item const* listed)
-    {
-        if (listed->GetEntry() != entry)
-            return;
-
-        InventoryArrangement::Key const key = GetKey(listed);
-        if (Optional<int64> const place = _arrangement.GetPlace(key))
-            keys.emplace(*place, key);
-    });
-    for (auto const& [place, key] : keys)
-        _arrangement.PlaceLast(key);
-
+    _arrangement.SetGroupOf(item->GetEntry(), uint8(group));
     return {};
 }
 
@@ -165,51 +165,77 @@ bool DigitalStorage::HasGroup(uint32 group) const
     return group <= std::numeric_limits<uint8>::max() && _arrangement.HasGroup(uint8(group));
 }
 
-void DigitalStorage::KeepOrder()
+void DigitalStorage::KeepOrder(Packets::SortOrder sort, bool isReversed)
 {
-    InventoryList::View const view = { .Sort = _browse->View.Sort, .IsReversed = _browse->View.IsReversed };
-    if (view.Sort == Packets::SortOrder::Own)
-    {
-        PlaceNewItems();
-        return;
-    }
-
+    InventoryList::View const view = { .Sort = sort, .IsReversed = isReversed };
     InventoryList list(_owner, GetMarks(), view);
     list.Reserve(_stacks.size());
     VisitListed([&](Item const* item) { list.Add(item); });
-    // What is worn is not in the list, but it comes back to its place there when it is taken off
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-        if (Item const* item = _owner->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            list.Add(item);
     list.Sort(list.GetRows().size());
 
-    std::vector<InventoryArrangement::Key> keys;
-    keys.reserve(list.GetRows().size());
+    std::vector<InventoryArrangement::ListedItem> items;
+    items.reserve(list.GetRows().size());
     for (InventoryList::Row const& row : list.GetRows())
-        keys.push_back(InventoryArrangement::GetKey(row.Template, row.Guid));
+        items.push_back(ToListed(row.Object));
 
-    _arrangement.SetOrder(keys);
-    _isArrangementPending = true;
+    _arrangement.SetOrder(items);
 }
 
-void DigitalStorage::PlaceNewItems()
+void DigitalStorage::UpdateSlots()
 {
-    std::vector<std::pair<ObjectGuid::LowType, InventoryArrangement::Key>> added;
-    VisitListed([&](Item const* item)
+    std::vector<InventoryArrangement::ListedItem> listed;
+    std::unordered_set<ObjectGuid::LowType> carried;
+    VisitCarried([&](Item const* item)
     {
-        if (InventoryArrangement::Key const key = GetKey(item); !_arrangement.GetPlace(key))
-            added.emplace_back(item->GetGUID().GetCounter(), key);
+        listed.push_back(ToListed(item));
+        carried.insert(item->GetGUID().GetCounter());
     });
-    if (added.empty())
+
+    std::vector<ObjectGuid::LowType> gone;
+    for (ObjectGuid::LowType guid : _movedStacks)
+    {
+        if (auto itr = _stacks.find(guid); itr != _stacks.end())
+            listed.push_back(ToListed(itr->second));
+        else if (!carried.contains(guid))
+            gone.push_back(guid);
+    }
+    for (ObjectGuid::LowType guid : _carriedItems)
+        if (!carried.contains(guid) && !_stacks.contains(guid))
+            gone.push_back(guid);
+
+    _movedStacks.clear();
+    _carriedItems.assign(carried.begin(), carried.end());
+
+    if (_arrangement.HasSlots())
+    {
+        _arrangement.Update(listed, gone, GetWornItems(), _browse->AreNewLast);
         return;
+    }
 
-    if (!_arrangement.HasOwnOrder())
-        _isArrangementPending = true;
+    // The first time everything is in the list of what has moved. The order of older versions goes on, what had no place in it comes last.
+    _isArrangementPending = true;
+    _arrangement.SetWorn(GetWornItems());
+    if (std::ranges::none_of(listed, [&](InventoryArrangement::ListedItem const& item) { return _arrangement.GetOldPlace(item).has_value(); }))
+    {
+        KeepOrder(Packets::SortOrder::Type, false);
+        return;
+    }
 
-    std::ranges::sort(added, {}, &std::pair<ObjectGuid::LowType, InventoryArrangement::Key>::first);
-    for (auto const& [guid, key] : added)
-        if (!_arrangement.GetPlace(key))                    // another stack of the same item came first
-            _arrangement.PlaceLast(key);
+    std::ranges::sort(listed, {}, [&](InventoryArrangement::ListedItem const& item)
+    {
+        return std::make_pair(_arrangement.GetOldPlace(item).value_or(std::numeric_limits<uint32>::max()), item.Guid);
+    });
+    _arrangement.SetOrder(listed);
+}
+
+std::vector<ObjectGuid::LowType> DigitalStorage::GetWornItems() const
+{
+    std::vector<ObjectGuid::LowType> worn(EQUIPMENT_SLOT_END);
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item const* item = _owner->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            worn[slot] = item->GetGUID().GetCounter();
+
+    return worn;
 }
 
 void DigitalStorage::SaveArrangement()

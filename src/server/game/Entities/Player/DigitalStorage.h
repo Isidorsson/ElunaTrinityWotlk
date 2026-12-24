@@ -91,7 +91,7 @@ public:
     static void CheckInventoryBag();
 
     /// The arrangement comes first: tags of older versions become groups when the items are loaded.
-    void LoadArrangementFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult places);
+    void LoadArrangementFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult slots, PreparedQueryResult oldPlaces);
     void LoadFromDB(PreparedQueryResult capacity, PreparedQueryResult items, PreparedQueryResult favorites);
     /// For an item in no slot whose bag is gone. Returns false, and leaves it alone, if it cannot be stored.
     bool Rescue(Item* item);
@@ -155,6 +155,8 @@ public:
     void KeepWithdrawn(uint32 entry);
     /// The client forgets everything when it leaves the world.
     void OnClientEnteredWorld();
+    /// Before the last save: what was changed since the last page is not known any more at the next login.
+    void OnLogout();
     void HandleRequest(WorldPackets::DigitalStorage::Request const& request);
     void SetMailbox(ObjectGuid guid) { _mailbox = guid; }
 
@@ -166,6 +168,7 @@ private:
         uint32 Offset = 0;
         uint8 PageSize = 0;
         InventoryList::View View;
+        bool AreNewLast = false;
     };
 
     /// What a request ended with. The message is empty if all went well.
@@ -205,6 +208,8 @@ private:
     Item* FindCarried(ObjectGuid::LowType guid) const;
     /// For an item of the list, wherever it is.
     Item* FindListed(ObjectGuid::LowType guid) const;
+    /// The part of the list that is not in here.
+    void VisitCarried(std::function<void(Item const*)> const& visit) const;
     /// All items of the list.
     void VisitListed(std::function<void(Item const*)> const& visit) const;
     /// How much of an item from the bags goes into stacks that are already here.
@@ -255,15 +260,18 @@ private:
     // Arrangement, in DigitalStorageArranging.cpp. Nothing moves, so none of it depends on what the player is doing.
     static bool IsArranging(WorldPackets::DigitalStorage::Action action);
     Outcome Arrange(WorldPackets::DigitalStorage::Request const& request);
-    Outcome Place(Item const* item, Item const* before);
+    Outcome Place(ObjectGuid::LowType guid, uint32 group, uint32 slot);
+    /// For an item the player owns that is not in the list, but worn or in a bank.
+    Item const* FindElsewhere(ObjectGuid::LowType guid) const;
     Outcome SetGroup(Item const* item, uint32 group);
     Outcome SaveGroup(uint32 group, std::string const& text, Item const* member);
     Outcome MoveGroup(uint32 group, uint32 before);
     bool HasGroup(uint32 group) const;
-    /// Gives every item its place in the list as it is sorted now, whatever is filtered out.
-    void KeepOrder();
-    /// What has no place in the own order goes to its end.
-    void PlaceNewItems();
+    /// Gives every item a new slot in this order, without gaps.
+    void KeepOrder(WorldPackets::DigitalStorage::SortOrder sort, bool isReversed);
+    /// The slots only follow what happened to the items when this is called: before the list is read or arranged, and at logout.
+    void UpdateSlots();
+    std::vector<ObjectGuid::LowType> GetWornItems() const;
     void SaveArrangement();
     InventoryList::Marks GetMarks() const { return { .Arrangement = _arrangement, .Favorites = _favorites, .Received = _received }; }
 
@@ -314,6 +322,10 @@ private:
     std::unordered_set<uint32> _favorites;
     InventoryArrangement _arrangement;
     ReceivedItems _received;
+
+    // What can be different since the slots were brought up to date the last time. The bags are always looked at.
+    std::unordered_set<ObjectGuid::LowType> _movedStacks;
+    std::vector<ObjectGuid::LowType> _carriedItems;
 
     // Changes since the last save
     std::unordered_set<ObjectGuid::LowType> _changedStacks;

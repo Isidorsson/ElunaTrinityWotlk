@@ -31,6 +31,7 @@
 #include "Containers.h"
 #include "DatabaseEnv.h"
 #include "DBCStructure.h"
+#include "DigitalStorage.h"
 #include "GameClient.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -617,6 +618,7 @@ void WorldSession::LogoutPlayer(bool save)
                 _player->SetUInt32Value(PLAYER_FIELD_BUYBACK_PRICE_1 + eslot, 0);
                 _player->SetUInt32Value(PLAYER_FIELD_BUYBACK_TIMESTAMP_1 + eslot, 0);
             }
+            _player->GetDigitalStorage()->OnLogout();
             _player->SaveToDB();
         }
 

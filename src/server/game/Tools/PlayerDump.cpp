@@ -105,6 +105,7 @@ DumpTable const DumpTables[] =
     { "character_inventory_group",      DTT_CHAR_TABLE   },
     { "character_inventory_group_item", DTT_CHAR_TABLE   },
     { "character_inventory_place",      DTT_DIGITAL_STORAGE },
+    { "character_inventory_slot",       DTT_DIGITAL_STORAGE },
     { "character_pet",                  DTT_PET          },
     { "character_pet_declinedname",     DTT_PET          },
     { "character_queststatus",          DTT_CHAR_TABLE   },

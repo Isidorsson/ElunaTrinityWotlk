@@ -7505,8 +7505,9 @@ void ObjectMgr::SetHighestGuids()
     CharacterDatabase.PExecute("DELETE FROM character_inventory WHERE item >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());     // One-time query
     CharacterDatabase.PExecute("DELETE FROM character_digital_storage_item WHERE item >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed()); // One-time query
     CharacterDatabase.PExecute("DELETE FROM account_bank_item WHERE item >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());              // One-time query
-    // Here also below that number: the place of an item that is gone would never be used again
+    // Here also below that number: the place or the slot of an item that is gone would never be used again
     CharacterDatabase.Execute("DELETE p FROM character_inventory_place p LEFT JOIN item_instance ii ON ii.guid = p.item WHERE p.item <> 0 AND ii.guid IS NULL"); // One-time query
+    CharacterDatabase.Execute("DELETE s FROM character_inventory_slot s LEFT JOIN item_instance ii ON ii.guid = s.item WHERE s.item <> 0 AND ii.guid IS NULL");  // One-time query
     CharacterDatabase.PExecute("DELETE FROM mail_items WHERE item_guid >= '{}'", GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());         // One-time query
     CharacterDatabase.PExecute("DELETE a, ab FROM auctionhouse a LEFT JOIN auctionbidders ab ON ab.id = a.id WHERE itemguid >= '{}'",
         GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed());                                                                                  // One-time query

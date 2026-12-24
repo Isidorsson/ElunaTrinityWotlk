@@ -29,7 +29,7 @@ namespace WorldPackets
 {
     namespace DigitalStorage
     {
-        constexpr uint8 PROTOCOL_VERSION = 2;
+        constexpr uint8 PROTOCOL_VERSION = 3;
         constexpr std::size_t MAX_TEXT_LENGTH = 80;
         constexpr uint32 UNLIMITED = 0xFFFFFFFF;            ///< as the capacity of a page
 
@@ -49,11 +49,11 @@ namespace WorldPackets
             Sell        = 11,
             Destroy     = 12,
             CraftSource = 13,                               ///< the count is a CraftSource
-            Place       = 14,                               ///< the count is the GUID of the item it goes in front of
+            Place       = 14,                               ///< the count is the slot, the bag the group
             SetGroup    = 15,                               ///< the count is the group, 0 for none
             SaveGroup   = 16,                               ///< the count is the group, 0 for a new one. Without a text it is deleted
             MoveGroup   = 17,                               ///< the count is the group, the item GUID the one it goes in front of, 0: last
-            KeepOrder   = 18,
+            KeepOrder   = 18,                               ///< the sort of the request gives every item a new slot
             SellJunk    = 19,
 
             Max
@@ -91,7 +91,7 @@ namespace WorldPackets
             Type        = 3,
             Retired     = 4,                                ///< was the tag, not valid any more
             ItemLevel   = 5,
-            Own         = 6,                                ///< the places the player gave
+            Own         = 6,                                ///< the slots the player chose
 
             Max
         };
@@ -107,7 +107,9 @@ namespace WorldPackets
         enum class RequestFlags : uint8
         {
             None        = 0,
-            Reverse     = 1
+            Reverse     = 1,
+            NoGaps      = 2,                                ///< no rows for empty slots
+            NewLast     = 4                                 ///< new items go behind the last one, not to the first empty slot
         };
 
         class Request final : public ClientPacket
@@ -118,6 +120,7 @@ namespace WorldPackets
             void Read() override;
 
             bool IsValid() const;
+            bool HasFlag(RequestFlags flag) const { return (uint8(Flags) & uint8(flag)) != 0; }
 
             uint8 Version = 0;
             DigitalStorage::Action Action = DigitalStorage::Action::Browse;
@@ -148,7 +151,7 @@ namespace WorldPackets
 
         struct PageRow
         {
-            uint32 ItemLowGUID = 0;
+            uint32 ItemLowGUID = 0;                         ///< 0: an empty slot, then nothing else is sent
             uint32 Entry = 0;
             uint32 Count = 0;
             uint8 Quality = 0;
@@ -162,13 +165,15 @@ namespace WorldPackets
             std::string Name;
             std::string Icon;
             uint32 NewSerial = 0;                           ///< higher for what was received later, 0: not new
+            uint32 Slot = 0;                                ///< in its group
         };
 
-        /// How many rows of the filtered list belong to a group. The parts follow each other in the list.
+        /// How much of the filtered list belongs to a group. The parts follow each other in the list.
         struct PagePart
         {
             uint8 GroupId = 0;                              ///< 0: what is in no group
-            uint32 Count = 0;
+            uint32 Rows = 0;                                ///< with the empty slots
+            uint32 Items = 0;
         };
 
         class Page final : public ServerPacket
@@ -181,13 +186,14 @@ namespace WorldPackets
             uint32 RequestID = 0;
             uint32 Capacity = 0;
             uint32 Used = 0;
-            uint32 Total = 0;                               ///< after filters
+            uint32 Total = 0;                               ///< rows after filters
             uint32 Offset = 0;
             uint32 UpgradePrice = 0;
             uint32 UpgradeSlots = 0;                        ///< 0: as large as it gets
             DigitalStorage::Status Status = DigitalStorage::Status::Ok;
             std::string Message;
             std::vector<PageRow> Rows;                      ///< at most 255
+            uint32 Items = 0;                               ///< after filters, without the empty slots
             std::vector<PagePart> Parts;
         };
 

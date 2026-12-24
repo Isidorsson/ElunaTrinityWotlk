@@ -80,6 +80,9 @@ namespace WorldPackets
         ByteBuffer& operator<<(ByteBuffer& data, PageRow const& row)
         {
             data << uint32(row.ItemLowGUID);
+            if (!row.ItemLowGUID)
+                return data;
+
             data << uint32(row.Entry);
             data << uint32(row.Count);
             data << uint8(row.Quality);
@@ -93,6 +96,7 @@ namespace WorldPackets
             data << row.Name;
             data << row.Icon;
             data << uint32(row.NewSerial);
+            data << uint32(row.Slot);
 
             return data;
         }
@@ -114,11 +118,13 @@ namespace WorldPackets
             for (PageRow const& row : Rows)
                 _worldPacket << row;
 
+            _worldPacket << uint32(Items);
             _worldPacket << uint8(Parts.size());
             for (PagePart const& part : Parts)
             {
                 _worldPacket << uint8(part.GroupId);
-                _worldPacket << uint32(part.Count);
+                _worldPacket << uint32(part.Rows);
+                _worldPacket << uint32(part.Items);
             }
 
             return &_worldPacket;

@@ -36,6 +36,7 @@
 #include "World.h"
 #include "WorldSession.h"
 #include <limits>
+#include <span>
 #include <tuple>
 
 namespace Packets = WorldPackets::DigitalStorage;
@@ -260,9 +261,10 @@ DigitalStorage::~DigitalStorage()
         delete item;
 }
 
-void DigitalStorage::LoadArrangementFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult places)
+void DigitalStorage::LoadArrangementFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult slots, PreparedQueryResult oldPlaces)
 {
-    _arrangement.LoadFromDB(std::move(groups), std::move(members), std::move(places));
+    _arrangement.LoadFromDB(std::move(groups), std::move(members), std::move(slots), std::move(oldPlaces));
+    _arrangement.SetWorn(GetWornItems());
 }
 
 void DigitalStorage::LoadFromDB(PreparedQueryResult settings, PreparedQueryResult items, PreparedQueryResult favorites)
@@ -716,6 +718,13 @@ void DigitalStorage::OnClientEnteredWorld()
     _isAnnounced = false;
 }
 
+void DigitalStorage::OnLogout()
+{
+    // Without a request in this session it is not known where the player wants new items
+    if (IsActive() && _browse && _arrangement.HasSlots())
+        UpdateSlots();
+}
+
 std::string_view DigitalStorage::GetStoreRefusal(Item const* item, bool isForBank /*= false*/) const
 {
     ItemTemplate const* itemTemplate = item->GetTemplate();
@@ -852,16 +861,21 @@ Item* DigitalStorage::FindListed(ObjectGuid::LowType guid) const
     return item ? item : FindCarried(guid);
 }
 
-void DigitalStorage::VisitListed(std::function<void(Item const*)> const& visit) const
+void DigitalStorage::VisitCarried(std::function<void(Item const*)> const& visit) const
 {
-    // One list for the player, who does not see where an item is
-    auto visitCarried = [&](Item const* item)
+    auto visitItem = [&](Item const* item)
     {
         if (item->GetEntry() != INVENTORY_BAG)
             visit(item);
     };
-    VisitBagItems(_owner, visitCarried);
-    VisitKeys(_owner, visitCarried);
+    VisitBagItems(_owner, visitItem);
+    VisitKeys(_owner, visitItem);
+}
+
+void DigitalStorage::VisitListed(std::function<void(Item const*)> const& visit) const
+{
+    // One list for the player, who does not see where an item is
+    VisitCarried(visit);
     VisitItems(visit);
 }
 
@@ -895,6 +909,7 @@ void DigitalStorage::AddStack(Item* item)
     _stacksByEntry[item->GetEntry()].push_back(guid);
     _changedStacks.insert(guid);
     _removedStacks.erase(guid);
+    _movedStacks.insert(guid);
 }
 
 Item* DigitalStorage::RemoveStack(StackMap::iterator itr)
@@ -910,6 +925,7 @@ Item* DigitalStorage::RemoveStack(StackMap::iterator itr)
     _stacks.erase(itr);
     _changedStacks.erase(guid);
     _removedStacks.insert(guid);
+    _movedStacks.insert(guid);
     return item;
 }
 
@@ -1486,8 +1502,8 @@ void DigitalStorage::HandleRequest(Packets::Request const& request)
     if (IsRequestTooSoon() || !request.IsValid())
         return;
 
-    bool const isReversed = AsUnderlyingType(request.Flags) & AsUnderlyingType(Packets::RequestFlags::Reverse);
-    _browse = { .Offset = request.Offset, .PageSize = request.PageSize, .View = { .Category = request.Category, .Sort = request.Sort, .IsReversed = isReversed, .Search = request.Search } };
+    _browse = { .Offset = request.Offset, .PageSize = request.PageSize, .View = { .Category = request.Category, .Sort = request.Sort, .IsReversed = request.HasFlag(Packets::RequestFlags::Reverse),
+        .AreEmptySlotsHidden = request.HasFlag(Packets::RequestFlags::NoGaps), .Search = request.Search }, .AreNewLast = request.HasFlag(Packets::RequestFlags::NewLast) };
 
     Outcome outcome;
     if (!IsActive())
@@ -1520,7 +1536,7 @@ void DigitalStorage::HandleRequest(Packets::Request const& request)
     if (request.Action != Packets::Action::Browse)
         _isChangePending = false;
 
-    // Last, because new items get their places while the list is built
+    // Last, because new items get their slots when the list is built
     SaveArrangement();
 }
 
@@ -1998,29 +2014,44 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
     page.UpgradeSlots = GetNextUpgradeSlots();
     page.UpgradePrice = page.UpgradeSlots ? sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_UPGRADE_COST) : 0;
 
-    if (_browse->View.Sort == Packets::SortOrder::Own)
-        PlaceNewItems();
+    UpdateSlots();
 
     InventoryList list(_owner, GetMarks(), _browse->View);
-    list.Reserve(_stacks.size());
-    VisitListed([&](Item const* item) { list.Add(item); });
+    bool const hasSlots = list.HasSlots();
+    if (!hasSlots)
+    {
+        list.Reserve(_stacks.size());
+        VisitListed([&](Item const* item) { list.Add(item); });
+    }
 
     std::vector<InventoryList::Row> const& rows = list.GetRows();
-    page.Total = uint32(rows.size());
+    page.Total = hasSlots ? list.GetSlotCount() : uint32(rows.size());
     page.Offset = _browse->Offset;
     if (page.Offset >= page.Total)
         page.Offset = page.Total ? (page.Total - 1) / _browse->PageSize * _browse->PageSize : 0;
 
-    std::size_t const end = std::min<std::size_t>(std::size_t(page.Offset) + _browse->PageSize, rows.size());
-    list.Sort(end);
-
-    page.Rows.reserve(end - page.Offset);
-    for (std::size_t i = page.Offset; i < end; ++i)
+    uint32 const count = std::min<uint32>(_browse->PageSize, page.Total - page.Offset);
+    if (hasSlots)
     {
-        InventoryList::Row const& listed = rows[i];
-        Item const* item = listed.Object;
+        std::unordered_map<ObjectGuid::LowType, Item const*> carried;
+        VisitCarried([&](Item const* item) { carried.emplace(item->GetGUID().GetCounter(), item); });
+        list.AddSlots(page.Offset, page.Offset + count, [&](ObjectGuid::LowType guid)
+        {
+            auto itr = carried.find(guid);
+            return itr != carried.end() ? itr->second : FindStored(guid);
+        });
+    }
+    else
+        list.Sort(std::size_t(page.Offset) + count);
 
+    page.Rows.reserve(count);
+    for (InventoryList::Row const& listed : std::span(rows).subspan(hasSlots ? 0 : page.Offset, count))
+    {
         Packets::PageRow& row = page.Rows.emplace_back();
+        Item const* item = listed.Object;
+        if (!item)
+            continue;
+
         row.ItemLowGUID = listed.Guid;
         row.Entry = item->GetEntry();
         row.Count = item->GetCount();
@@ -2035,7 +2066,9 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
         row.Name = listed.Name;
         row.Icon = GetIconName(listed.Template);
         row.NewSerial = listed.NewSerial;
+        row.Slot = listed.Slot;
     }
+    page.Items = list.GetItemCount();
     page.Parts = list.GetParts();
 
     // The page that follows already has the new groups
@@ -2048,7 +2081,7 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
 void DigitalStorage::SendArrangement()
 {
     _isArrangementPending = false;
-    _owner->SendDirectMessage(Packets::Arrangement(_arrangement.HasOwnOrder(), _arrangement.GetGroups()).Write());
+    _owner->SendDirectMessage(Packets::Arrangement(_arrangement.HasSlots(), _arrangement.GetGroups()).Write());
 }
 
 void DigitalStorage::SendCounts()

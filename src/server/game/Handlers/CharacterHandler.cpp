@@ -235,6 +235,10 @@ bool LoginQueryHolder::Initialize()
     stmt->setUInt32(0, lowGuid);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUP_ITEMS, stmt);
 
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_INVENTORY_SLOTS);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_SLOTS, stmt);
+
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_INVENTORY_PLACES);
     stmt->setUInt32(0, lowGuid);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_PLACES, stmt);
@@ -1968,7 +1972,8 @@ void WorldSession::HandleCharRaceOrFactionChangeCallback(std::shared_ptr<WorldPa
 
                 // The items, and what the player keeps by the kind of item
                 for (CharacterDatabaseStatements index : { CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE, CHAR_UPD_DIGITAL_STORAGE_FACTION_CHANGE,
-                    CHAR_UPD_DIGITAL_STORAGE_FAVORITE_FACTION_CHANGE, CHAR_UPD_INVENTORY_GROUP_ITEM_FACTION_CHANGE, CHAR_UPD_INVENTORY_PLACE_FACTION_CHANGE })
+                    CHAR_UPD_DIGITAL_STORAGE_FAVORITE_FACTION_CHANGE, CHAR_UPD_INVENTORY_GROUP_ITEM_FACTION_CHANGE, CHAR_UPD_INVENTORY_PLACE_FACTION_CHANGE,
+                    CHAR_UPD_INVENTORY_SLOT_FACTION_CHANGE })
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(index);
                     stmt->setUInt32(0, (newTeam == ALLIANCE ? item_alliance : item_horde));

@@ -22,6 +22,7 @@
 #include "InventorySearch.h"
 #include "ObjectGuid.h"
 #include <deque>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -61,6 +62,7 @@ public:
         WorldPackets::DigitalStorage::Category Category = WorldPackets::DigitalStorage::Category::All;
         WorldPackets::DigitalStorage::SortOrder Sort = WorldPackets::DigitalStorage::SortOrder::Name;
         bool IsReversed = false;
+        bool AreEmptySlotsHidden = false;
         std::string Search;
     };
 
@@ -72,6 +74,7 @@ public:
         WorldPackets::DigitalStorage::Category Category = WorldPackets::DigitalStorage::Category::Other;
         bool IsFavorite = false;
         uint32 NewSerial = 0;
+        uint32 Slot = 0;
 
         // What it is sorted by, before the name. The lowest come first.
         uint8 Part = 0;                                     ///< number of the group in the list, the last one is for no group
@@ -92,19 +95,31 @@ public:
     InventoryList(InventoryList const&) = delete;
     InventoryList& operator=(InventoryList const&) = delete;
 
+    /// The view with the empty slots, when nothing is filtered or sorted. Its rows are the slots, so it does not need the other items:
+    /// AddSlots then takes the place of Add and Sort.
+    bool HasSlots() const;
+    uint32 GetSlotCount() const;
+    void AddSlots(uint32 first, uint32 end, std::function<Item const*(ObjectGuid::LowType)> const& findItem);
+
     void Reserve(std::size_t count) { _rows.reserve(count); }
     /// Leaves out what does not match.
     void Add(Item const* item);
     /// Only this many rows from the start are in order afterwards, a page does not need more.
     void Sort(std::size_t count);
 
+    /// A row without an object is an empty slot.
     std::vector<Row> const& GetRows() const { return _rows; }
+    /// Without the empty slots.
+    uint32 GetItemCount() const;
     std::vector<WorldPackets::DigitalStorage::PagePart> GetParts() const;
 
     /// What the quests in the log want to have or use, also those that are ready to be handed in.
     static std::unordered_set<uint32> GetQuestEntries(Player const* player);
 
 private:
+    Row MakeRow(Item const* item) const;
+    /// The groups in the order of the list.
+    std::vector<uint8> GetGroups() const;
     bool IsInCategory(Row const& row, bool isQuestItem) const;
     uint64 GetOrder(Row const& row) const;
     std::string_view GetName(Item const* item);
