@@ -1003,14 +1003,15 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder const& holder)
     // Handle Login-Achievements (should be handled after loading)
     _player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_ON_LOGIN, 1);
 
+    // Before the repop: a graveyard on another map takes the player out of the world, and scripts can't use them then
+    sScriptMgr->OnPlayerLogin(pCurrChar, firstLogin);
+
     // if we're loading a dead player, repop them to the GY after the load is finished
     if (pCurrChar->getDeathState() == CORPSE)
     {
         pCurrChar->BuildPlayerRepop();
         pCurrChar->RepopAtGraveyard();
     }
-
-    sScriptMgr->OnPlayerLogin(pCurrChar, firstLogin);
 
     TC_METRIC_EVENT("player_events", "Login", pCurrChar->GetName());
 }
