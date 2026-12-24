@@ -20,6 +20,7 @@
 #include "CharacterCache.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
+#include "DigitalStorage.h"
 #include "GameTime.h"
 #include "Item.h"
 #include "Language.h"
@@ -563,6 +564,7 @@ void WorldSession::HandleGetMailList(WorldPackets::Mail::MailGetList& getList)
         return;
 
     Player* player = _player;
+    player->GetDigitalStorage()->SetMailbox(getList.Mailbox);
 
     WorldPackets::Mail::MailListResult response;
     time_t curTime = GameTime::GetGameTime();

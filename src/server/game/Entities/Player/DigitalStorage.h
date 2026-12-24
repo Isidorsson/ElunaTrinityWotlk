@@ -24,6 +24,7 @@
 #include "ObjectGuid.h"
 #include "Optional.h"
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -31,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+class Bag;
 class Item;
 class Player;
 class WorldSession;
@@ -49,6 +51,8 @@ namespace StoredItemText
     WorldPackets::DigitalStorage::Category GetCategory(ItemTemplate const* itemTemplate);
 }
 
+/// The player sees one inventory without a limit: what is in the bag slots, where one hidden bag takes the place of all others,
+/// and what is kept here.
 /// Items of a player that have no bag slot. They are the same Item objects as in the bags and count as carried,
 /// but they are not in the world and never in the update queue of the player: the queue deletes what has no slot.
 class TC_GAME_API DigitalStorage
@@ -58,20 +62,21 @@ public:
     static constexpr std::size_t MAX_TAG_LENGTH = 24;
     static constexpr std::size_t MAX_FAVORITES = 1000;
     static constexpr uint32 MIN_CARRIED_AMMO = 10;
+    /// The hidden bag. Every character gets one and never sees it.
+    static constexpr uint32 INVENTORY_BAG = 996005;
 
-    /// Overflow leaves this item in its slot, because the caller still needs it there.
+    /// This item stays in its slot, because the caller still needs it there.
     class TC_GAME_API KeepInBags
     {
     public:
-        KeepInBags(DigitalStorage& storage, Item const* item) : _storage(storage), _previous(std::exchange(storage._keptItem, item)) { }
-        ~KeepInBags() { _storage._keptItem = _previous; }
+        KeepInBags(DigitalStorage& storage, Item const* item) : _items(storage._keptItems) { _items->push_back(item); }
+        ~KeepInBags() { _items->pop_back(); }
 
         KeepInBags(KeepInBags const&) = delete;
         KeepInBags& operator=(KeepInBags const&) = delete;
 
     private:
-        DigitalStorage& _storage;
-        Item const* _previous;
+        std::shared_ptr<std::vector<Item const*>> _items;   ///< a script can log the player out meanwhile
     };
 
     explicit DigitalStorage(Player* owner);
@@ -88,6 +93,7 @@ public:
     uint32 GetItemCount(uint32 entry, Item const* skipItem = nullptr) const;
     uint32 GetItemCountWithLimitCategory(uint32 limitCategory, Item const* skipItem) const;
     bool HasTotemCategory(uint32 totemCategory) const;
+    bool HasDamagedItems() const;
     /// Returns the destroyed amount.
     uint32 DestroyItemCount(uint32 entry, uint32 count);
 
@@ -113,14 +119,16 @@ public:
     static bool CanMerge(Item const* into, Item const* from);
     /// Item::CloneItem leaves out enchantments, charges, durability and text.
     Item* CopyPart(Item const* source, uint32 count) const;
-    bool IsOwnerBusy() const;
+    bool IsOwnerBusy(bool allowTrade = false) const;
 
     void Update();
-    /// An item the player just took out of a bank or the storage does not leave the bags again by itself for a while.
+    /// What the player took out of a bank or the storage is not put away again: materials until the player tidies up or
+    /// stores them. When others need room nothing of it goes for a short while, and after that it goes last.
     void KeepWithdrawn(uint32 entry);
     /// The client forgets everything when it leaves the world.
     void OnClientEnteredWorld();
     void HandleRequest(WorldPackets::DigitalStorage::Request const& request);
+    void SetMailbox(ObjectGuid guid) { _mailbox = guid; }
 
 private:
     struct Stack
@@ -145,6 +153,13 @@ private:
         std::string Message;
     };
 
+    enum class BagResult : uint8
+    {
+        Moved,                                              ///< all of it, or a part when no moves are left
+        NoPlace,                                            ///< too many items have to stay in a slot
+        Later
+    };
+
     using StackMap = std::unordered_map<ObjectGuid::LowType, Stack>;
 
     static Outcome Refuse(std::string_view message);
@@ -158,8 +173,11 @@ private:
     // Rules
     bool IsOnActionBar(uint32 entry) const;
     bool IsUsedBySpell(Item const* item) const;
-    /// For items the player did not point at: overflow and "store all".
+    /// For items the player did not point at.
     bool CanLeaveBagsUnasked(Item const* item, bool allowUsable) const;
+    bool WasJustWithdrawn(uint32 entry) const;
+    /// For an item in the bags or on the keyring. Worn items and the hidden bag are not found.
+    Item* FindCarried(ObjectGuid::LowType guid) const;
     /// How much of an item from the bags goes into stacks that are already here.
     uint32 GetRoomInStacks(Item const* item) const;
 
@@ -168,8 +186,10 @@ private:
     Item* RemoveStack(StackMap::iterator itr);
     /// The item is gone for the player and is deleted from the database with the next save.
     void DiscardItem(Item* item);
+    /// Adds this amount of the item to a stored one that is the same. Returns what is left of it.
+    uint32 FillUp(Item* target, Item const* item, uint32 count);
     /// Returns what is left of the item after filling up the stacks that are the same.
-    uint32 MergeInto(std::string_view tag, Item* item);
+    uint32 MergeInto(std::string_view tag, Item const* item);
     bool StoreFromBags(Item* item);
     /// Takes at most one normal stack. If it does not fit, nothing has changed.
     InventoryResult TakeOut(StackMap::iterator itr, uint32 count, uint8 bag, uint8 slot, Item*& taken);
@@ -180,12 +200,30 @@ private:
     void RefillBags();
     void OnContentChanged();
 
+    // One inventory
+    /// The hidden bag can only be used if the world database knows it.
+    static bool IsInventoryBagKnown();
+    Bag* GetInventoryBag() const;
+    bool EquipInventoryBag();
+    /// Puts away what belongs in the storage and in the hidden bag. Does a part of it if there is a lot.
+    void Tidy();
+    /// Stops when no moves are left. Returns false if the storage was full.
+    bool StoreMaterials(uint32& moves);
+    /// Empties a worn bag and takes it off.
+    BagResult PutAwayBag(Bag* bag, uint32& moves);
+    /// Once per login.
+    void ExplainWornBags();
+    std::vector<uint16> GetFreePlaces(Bag const* except) const;
+    /// The client gets the item as a new one, else it would keep the old slot for an item that is on the cursor.
+    void LiftItem(Item* item);
+    bool MoveTo(Item* item, uint16 place);
+
     // Requests
     Outcome Execute(WorldPackets::DigitalStorage::Request const& request);
     Outcome StoreOne(ObjectGuid::LowType guid);
     /// For an item in the storage or in the bags.
     Outcome ToggleFavorite(ObjectGuid::LowType guid);
-    Outcome StoreAll();
+    Outcome TidyUp();
     Outcome Withdraw(StackMap::iterator itr, WorldPackets::DigitalStorage::Request const& request);
     Outcome Split(StackMap::iterator itr, uint32 count);
     void Restack();
@@ -207,12 +245,15 @@ private:
     bool _isLoaded;
     bool _areSettingsChanged;
     bool _isMoving;                                         ///< no overflow while the storage itself moves items
-    Item const* _keptItem;
+    std::shared_ptr<std::vector<Item const*>> const _keptItems;
 
     StackMap _stacks;
     std::map<uint32 /*entry*/, std::vector<ObjectGuid::LowType>> _stacksByEntry;
     std::unordered_map<uint32 /*entry*/, uint32 /*ms*/> _withdrawTimes;
-    /// Entries that only leave the bags when the player points at them. The mark is not on the item, so it survives every move.
+    std::unordered_set<uint32 /*entry*/> _takenOut;         ///< by the player, so these materials stay in the bags
+    bool _areWornBagsExplained;
+    ObjectGuid _mailbox;                                    ///< the last one the player opened
+    /// Entries that come first in the list. The mark is not on the item, so it survives every move.
     std::unordered_set<uint32> _favorites;
 
     // Changes since the last save

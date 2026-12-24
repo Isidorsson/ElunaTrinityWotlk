@@ -11349,6 +11349,10 @@ InventoryResult Player::CanBankItem(uint8 bag, uint8 slot, ItemPosCountVec &dest
     if (pItem->IsBindedNotWith(this))
         return EQUIP_ERR_NOT_OWNER;
 
+    // it is part of the inventory
+    if (pItem->GetEntry() == DigitalStorage::INVENTORY_BAG && not_loading)
+        return EQUIP_ERR_CANT_SWAP;
+
     // Currency tokens are not supposed to be swapped out of their hidden bag
     uint8 pItemslot = pItem->GetSlot();
     if (!pItem->IsInBag() && pItemslot >= CURRENCYTOKEN_SLOT_START && pItemslot < CURRENCYTOKEN_SLOT_END)
@@ -12479,6 +12483,10 @@ uint32 Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, boo
         {
             if (item->GetEntry() == itemEntry && !item->IsInTrade())
             {
+                // a worn bag would take its content with it
+                if (item->IsNotEmptyBag())
+                    continue;
+
                 if (item->GetCount() + remcount <= count)
                 {
                     if (!unequip_check || CanUnequipItem(INVENTORY_SLOT_BAG_0 << 8 | i, false) == EQUIP_ERR_OK)

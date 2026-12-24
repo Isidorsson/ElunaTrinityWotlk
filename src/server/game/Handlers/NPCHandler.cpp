@@ -18,11 +18,13 @@
 #include "WorldSession.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "Chat.h"
 #include "Common.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
+#include "DigitalStorage.h"
 #include "GossipDef.h"
 #include "Item.h"
 #include "ItemPackets.h"
@@ -740,5 +742,9 @@ void WorldSession::HandleRepairItemOpcode(WorldPackets::Item::RepairItem& packet
     {
         TC_LOG_DEBUG("network", "ITEM: Repair all items at {}", packet.NpcGUID.ToString());
         _player->DurabilityRepairAll(true, discountMod, packet.UseGuildBank);
+
+        // the client shows a price without the stored items
+        if (_player->GetDigitalStorage()->HasDamagedItems())
+            ChatHandler(this).SendSysMessage("Some items in your inventory are still damaged. Repair them one by one with the repair cursor.");
     }
 }

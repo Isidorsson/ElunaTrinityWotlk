@@ -21,6 +21,7 @@
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
+#include "DigitalStorage.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "GossipDef.h"
@@ -183,6 +184,8 @@ void WorldSession::HandleQuestgiverAcceptQuestOpcode(WorldPackets::Quest::QuestG
             }
         }
 
+        // making room for the quest's item must not take away the item that starts the quest
+        DigitalStorage::KeepInBags keepInBags(*_player->GetDigitalStorage(), object->ToItem());
         if (_player->CanAddQuest(quest, true))
         {
             _player->AddQuestAndCheckCompletion(quest, object);

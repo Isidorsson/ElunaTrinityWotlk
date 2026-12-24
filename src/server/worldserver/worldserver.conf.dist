@@ -3349,11 +3349,14 @@ Neutral.MinFightLevel = 10
 
 #
 #    DigitalStorage.Enable
-#        Description: Characters have a storage for items besides their bags. It is always with
-#                     them, its items count as carried, and it takes items when the bags are full.
+#        Description: Characters have one inventory without bags. Every character gets a hidden bag
+#                     (item 996005) and a storage that is always with them. Materials go to the
+#                     storage by themselves, other items when there is no slot left. Other bags are
+#                     emptied and taken off, except quivers. Stored items count as carried.
 #                     Needs a client that knows the storage.
 #        Default:     1 - (Enabled)
-#                     0 - (Disabled, stored items are kept but cannot be reached)
+#                     0 - (Disabled, stored items are kept but cannot be reached. The hidden bag
+#                          stays on as a normal bag)
 
 DigitalStorage.Enable = 1
 

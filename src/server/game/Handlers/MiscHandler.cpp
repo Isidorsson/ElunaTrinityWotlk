@@ -29,6 +29,7 @@
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
+#include "DigitalStorage.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "GameTime.h"
@@ -161,6 +162,9 @@ void WorldSession::HandleGossipSelectOptionOpcode(WorldPackets::NPC::GossipSelec
         _player->PlayerTalkClass->SendCloseGossip();
         return;
     }
+
+    // making room for what the script gives must not take the item itself away
+    DigitalStorage::KeepInBags keepInBags(*_player->GetDigitalStorage(), item);
 
     if (!packet.PromotionCode.empty())
     {
