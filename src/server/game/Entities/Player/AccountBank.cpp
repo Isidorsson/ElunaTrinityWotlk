@@ -25,13 +25,14 @@
 #include "Log.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
-#include <functional>
-#include <unordered_map>
 #include "WorldSession.h"
 #include <algorithm>
+#include <functional>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace Packets = WorldPackets::AccountBank;
@@ -251,6 +252,27 @@ bool AccountBank::IsActive() const
     return _isLoaded && sWorld->getBoolConfig(CONFIG_ACCOUNT_BANK_ENABLE);
 }
 
+bool AccountBank::IsIntoOldBank(uint16 src, uint16 dst) const
+{
+    return IsActive() && Player::IsBankPos(dst) && !Player::IsBankPos(src);
+}
+
+InventoryResult AccountBank::CheckOldBankSwap(uint16 src, uint16 dst) const
+{
+    if (IsIntoOldBank(src, dst))
+        return EQUIP_ERR_WRONG_SLOT;
+
+    Item* item = _owner->GetItemByPos(src);
+    Item const* exchanged = _owner->GetItemByPos(dst);
+    if (!item || !exchanged || !IsIntoOldBank(dst, src))
+        return EQUIP_ERR_OK;
+
+    ItemPosCountVec dest;
+    bool const isJoined = !item->IsBag() && !exchanged->IsBag() && Player::IsInventoryPos(dst)
+        && _owner->CanStoreItem(dst >> 8, dst & 255, dest, item, false) == EQUIP_ERR_OK;
+    return isJoined ? EQUIP_ERR_OK : EQUIP_ERR_CANT_SWAP;
+}
+
 bool AccountBank::IsUsedForCrafting() const
 {
     return IsActive() && sWorld->getBoolConfig(CONFIG_ACCOUNT_BANK_CRAFTING);
@@ -301,12 +323,15 @@ AccountBank::Slot* AccountBank::FindSource(Packets::Request const& request)
 
 uint32 AccountBank::GetRoomInStack(Slot const& into, Item const* item, ObjectGuid::LowType boundTo)
 {
-    // the flags of two soulbound stacks are the same, whoever they belong to
-    if (!into.Object || into.Object == item || into.BoundTo != boundTo || !DigitalStorage::CanMerge(into.Object, item))
+    // The entry comes first, because a large bank asks this for every slot
+    if (!into.Object || into.Object == item || into.Object->GetEntry() != item->GetEntry() || into.Object->GetCount() >= DigitalStorage::MAX_STACK_COUNT)
         return 0;
 
-    uint32 const maximum = into.Object->GetMaxStackCount();
-    return maximum > into.Object->GetCount() ? maximum - into.Object->GetCount() : 0;
+    // the flags of two soulbound stacks are the same, whoever they belong to
+    if (into.BoundTo != boundTo || !DigitalStorage::CanMerge(into.Object, item))
+        return 0;
+
+    return DigitalStorage::MAX_STACK_COUNT - into.Object->GetCount();
 }
 
 AccountBank::Plan AccountBank::MakePlan(uint16 destTab, uint8 destSlot, Slot const& source, uint32 count)
@@ -409,6 +434,72 @@ void AccountBank::Carry(Plan const& plan, Item* item, ObjectGuid::LowType boundT
     }
 
     Discard(item);
+}
+
+std::string_view AccountBank::PutIn(Item* item, uint32 count, uint16 destTab, uint8 destSlot)
+{
+    Slot const source = { .Object = item, .BoundTo = GetBoundTo(item, _owner->GetGUID().GetCounter()) };
+    Plan const plan = MakePlan(destTab, destSlot, source, count);
+    if (!plan.Refusal.empty())
+        return plan.Refusal;
+
+    DigitalStorage* storage = _owner->GetDigitalStorage();
+    Item* moved = item;
+    if (storage->Contains(item))
+        moved = storage->MoveOut(item, plan.Total);
+    else if (plan.Total == item->GetCount())
+        _owner->MoveItemFromInventory(item->GetBagSlot(), item->GetSlot(), true);
+    else
+    {
+        moved = storage->CopyPart(item, plan.Total);
+        if (moved)
+        {
+            item->SetCount(item->GetCount() - plan.Total);
+            item->SetState(ITEM_CHANGED, _owner);
+            item->SendUpdateToPlayer(_owner);
+            _owner->ItemRemovedQuestCheck(item->GetEntry(), plan.Total);
+        }
+    }
+
+    if (!moved)
+        return StoredItemText::Describe(EQUIP_ERR_SPLIT_FAILED);
+
+    Carry(plan, moved, source.BoundTo);
+    return "";
+}
+
+void AccountBank::TakeOut(Slot& source, uint32 count)
+{
+    MarkTabChanged(&source);
+    Item* item = source.Object;
+    if (count == item->GetCount())
+    {
+        Clear(source);
+        return;
+    }
+
+    item->SetCount(item->GetCount() - count);
+    MarkChanged(item);
+}
+
+bool AccountBank::MoveToStorage(Slot& source, uint32 count)
+{
+    DigitalStorage* storage = _owner->GetDigitalStorage();
+    bool const isWhole = count == source.Object->GetCount();
+    Item* moved = isWhole ? source.Object : storage->CopyPart(source.Object, count);
+    if (!moved)
+        return false;
+
+    if (!storage->GetMoveInRefusal(moved).empty())
+    {
+        if (!isWhole)
+            delete moved;
+        return false;
+    }
+
+    TakeOut(source, count);
+    storage->MoveIn(moved);
+    return true;
 }
 
 void AccountBank::Update()
@@ -605,6 +696,8 @@ AccountBank::Outcome AccountBank::Execute(Packets::Request const& request)
             return Move(request);
         case Packets::Action::Sort:
             return Sort();
+        case Packets::Action::DepositMaterials:
+            return DepositMaterials();
         default:
             return {};
     }
@@ -612,40 +705,41 @@ AccountBank::Outcome AccountBank::Execute(Packets::Request const& request)
 
 AccountBank::Outcome AccountBank::Deposit(Packets::Request const& request)
 {
-    if (!IsCarriedBagPos(request.Bag, request.BagSlot))
+    bool const isStored = request.Bag == ANYWHERE && request.BagSlot == ANYWHERE;
+    if (!isStored && !IsCarriedBagPos(request.Bag, request.BagSlot))
         return Refuse(NO_SUCH_SLOT);
 
-    Item* item = _owner->GetItemByPos(request.Bag, request.BagSlot);
+    Item* item = isStored ? _owner->GetDigitalStorage()->FindStored(request.ItemLowGUID) : _owner->GetItemByPos(request.Bag, request.BagSlot);
     if (!item || item->GetGUID().GetCounter() != request.ItemLowGUID || item->GetCount() < request.Count)
         return Refuse(ITEM_IS_GONE);
 
     if (std::string_view const refusal = GetStoreRefusal(item); !refusal.empty())
         return Refuse(refusal);
 
-    Slot const source = { .Object = item, .BoundTo = GetBoundTo(item, _owner->GetGUID().GetCounter()) };
-    Plan const plan = MakePlan(request.DestTab, request.DestSlot, source, request.Count ? request.Count : item->GetCount());
-    if (!plan.Refusal.empty())
-        return Refuse(plan.Refusal);
+    if (std::string_view const refusal = PutIn(item, request.Count ? request.Count : item->GetCount(), request.DestTab, request.DestSlot); !refusal.empty())
+        return Refuse(refusal);
 
-    if (plan.Total == item->GetCount())
+    return {};
+}
+
+AccountBank::Outcome AccountBank::DepositMaterials()
+{
+    std::unordered_set<uint32 /*entry*/> kinds;
+    std::string_view refusal = "You have no materials to put in the bank.";
+    for (Item* item : _owner->GetDigitalStorage()->GetMaterialsForBank())
     {
-        _owner->MoveItemFromInventory(request.Bag, request.BagSlot, true);
-        Carry(plan, item, source.BoundTo);
-        return {};
+        // joining a stack deletes the item
+        uint32 const entry = item->GetEntry();
+        if (std::string_view const problem = PutIn(item, item->GetCount(), 0, ANYWHERE); problem.empty())
+            kinds.insert(entry);
+        else
+            refusal = problem;
     }
 
-    Item* part = _owner->GetDigitalStorage()->CopyPart(item, plan.Total);
-    if (!part)
-        return Refuse(StoredItemText::Describe(EQUIP_ERR_SPLIT_FAILED));
+    if (kinds.empty())
+        return Refuse(refusal);
 
-    uint32 const entry = item->GetEntry();
-    item->SetCount(item->GetCount() - plan.Total);
-    item->SetState(ITEM_CHANGED, _owner);
-    item->SendUpdateToPlayer(_owner);
-    Carry(plan, part, source.BoundTo);
-
-    _owner->ItemRemovedQuestCheck(entry, plan.Total);
-    return {};
+    return { .Message = Trinity::StringFormat("Put {} {} of materials in the bank.", kinds.size(), kinds.size() == 1 ? "kind" : "kinds") };
 }
 
 AccountBank::Outcome AccountBank::Withdraw(Packets::Request const& request)
@@ -657,13 +751,19 @@ AccountBank::Outcome AccountBank::Withdraw(Packets::Request const& request)
     if (!CanTake(*source))
         return Refuse("That item is bound to another character.");
 
-    // at most one stack: more would be cloned, and a clone has no enchantments and charges
     Item* item = source->Object;
-    uint32 count = std::min(request.Count ? request.Count : item->GetCount(), item->GetMaxStackCount());
+    uint32 count = request.Count ? request.Count : item->GetCount();
+    bool const isAnywhere = request.Bag == ANYWHERE && request.BagSlot == ANYWHERE;
+    if (isAnywhere && count > item->GetMaxStackCount() && MoveToStorage(*source, count))
+        return {};
+
+    // Into the bags at most one stack: more would be cloned, and a clone has no enchantments and charges.
+    // That is also how quest items leave a larger stack, as they cannot be stored.
+    count = std::min(count, item->GetMaxStackCount());
 
     uint8 bag = NULL_BAG;
     uint8 slot = NULL_SLOT;
-    if (request.Bag != ANYWHERE || request.BagSlot != ANYWHERE)
+    if (!isAnywhere)
     {
         bag = request.Bag;
         slot = request.BagSlot;
@@ -699,14 +799,7 @@ AccountBank::Outcome AccountBank::Withdraw(Packets::Request const& request)
         return Refuse(StoredItemText::Describe(result));
     }
 
-    MarkTabChanged(source);
-    if (isWhole)
-        Clear(*source);
-    else
-    {
-        item->SetCount(item->GetCount() - count);
-        MarkChanged(item);
-    }
+    TakeOut(*source, count);
 
     // Joining a stack in the bags deletes the item.
     uint32 const entry = moved->GetEntry();
@@ -741,21 +834,13 @@ AccountBank::Outcome AccountBank::Move(Packets::Request const& request)
         return {};
     }
 
-    MarkTabChanged(source);
     ObjectGuid::LowType const boundTo = source->BoundTo;
-    if (plan.Total == item->GetCount())
-    {
-        Carry(plan, Clear(*source), boundTo);
-        return {};
-    }
-
-    Item* part = _owner->GetDigitalStorage()->CopyPart(item, plan.Total);
-    if (!part)
+    Item* moved = plan.Total == item->GetCount() ? item : _owner->GetDigitalStorage()->CopyPart(item, plan.Total);
+    if (!moved)
         return Refuse(StoredItemText::Describe(EQUIP_ERR_SPLIT_FAILED));
 
-    item->SetCount(item->GetCount() - plan.Total);
-    MarkChanged(item);
-    Carry(plan, part, boundTo);
+    TakeOut(*source, plan.Total);
+    Carry(plan, moved, boundTo);
     return {};
 }
 

@@ -32,6 +32,7 @@
 
 class Item;
 class Player;
+enum InventoryResult : uint8;
 
 /// The bank that all characters of a game account share, in place of the bank of each character. An account has one character online at most, so that one holds
 /// the items. They are the same Item objects as in the bags, but not in the world, nobody owns them and they do not
@@ -65,6 +66,12 @@ public:
                 if (slot.Object)
                     visit(slot.Object);
     }
+
+    /// While it is, the bank of the character itself can only be emptied.
+    bool IsActive() const;
+    bool IsIntoOldBank(uint16 src, uint16 dst) const;
+    /// The same for two items that change places. Joining a stack outside the old bank is no such change.
+    InventoryResult CheckOldBankSwap(uint16 src, uint16 dst) const;
 
     void Update();
     /// The client forgets everything when it leaves the world.
@@ -113,7 +120,6 @@ private:
 
     static Outcome Refuse(std::string_view message);
 
-    bool IsActive() const;
     bool IsUsedForCrafting() const;
     std::string_view GetStoreRefusal(Item const* item) const;
     bool CanTake(Slot const& slot) const;
@@ -138,6 +144,12 @@ private:
     /// The item is in no slot any more and is deleted from the database with the next save.
     void Discard(Item* item);
     void Carry(Plan const& plan, Item* item, ObjectGuid::LowType boundTo);
+    /// For an item in the bags or in the digital storage. Returns why nothing has moved, or an empty text.
+    std::string_view PutIn(Item* item, uint32 count, uint16 destTab, uint8 destSlot);
+    /// All of it, or what a copy was made of.
+    void TakeOut(Slot& source, uint32 count);
+    /// For more than a slot of the bags can hold. Returns false, and moves nothing, if it cannot be stored.
+    bool MoveToStorage(Slot& source, uint32 count);
     /// Returns false, and moves nothing, if there is no place for all of it.
     bool TakeOver(Item* item);
 
@@ -147,6 +159,7 @@ private:
     Outcome Withdraw(WorldPackets::AccountBank::Request const& request);
     Outcome Move(WorldPackets::AccountBank::Request const& request);
     Outcome Sort();
+    Outcome DepositMaterials();
 
     void ForgetCharacter(ObjectGuid::LowType playerGuid, bool keepItems);
     void SendReagentCounts();

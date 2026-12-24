@@ -16,6 +16,7 @@
  */
 
 #include "WorldSession.h"
+#include "AccountBank.h"
 #include "Bag.h"
 #include "Common.h"
 #include "Creature.h"
@@ -61,6 +62,12 @@ void WorldSession::HandleSplitItemOpcode(WorldPackets::Item::SplitItem& splitIte
         return;
     }
 
+    if (_player->GetAccountBank()->IsIntoOldBank(src, dst))
+    {
+        _player->SendEquipError(EQUIP_ERR_WRONG_SLOT, _player->GetItemByPos(src));
+        return;
+    }
+
     _player->SplitItem(src, dst, splitItem.Quantity);
 }
 
@@ -100,6 +107,12 @@ void WorldSession::HandleSwapInvItemOpcode(WorldPackets::Item::SwapInvItem& swap
     uint16 src = ((INVENTORY_SLOT_BAG_0 << 8) | swapInvItem.Slot1);
     uint16 dst = ((INVENTORY_SLOT_BAG_0 << 8) | swapInvItem.Slot2);
 
+    if (InventoryResult const result = _player->GetAccountBank()->CheckOldBankSwap(src, dst); result != EQUIP_ERR_OK)
+    {
+        _player->SendEquipError(result, _player->GetItemByPos(src), _player->GetItemByPos(dst));
+        return;
+    }
+
     _player->SwapItem(src, dst);
 }
 
@@ -118,6 +131,12 @@ void WorldSession::HandleAutoEquipItemSlotOpcode(WorldPacket& recvData)
 
     if (!item || item->GetPos() == dstpos)
         return;
+
+    if (InventoryResult const result = _player->GetAccountBank()->CheckOldBankSwap(item->GetPos(), dstpos); result != EQUIP_ERR_OK)
+    {
+        _player->SendEquipError(result, item, _player->GetItemByPos(dstpos));
+        return;
+    }
 
     _player->SwapItem(item->GetPos(), dstpos);
 }
@@ -158,6 +177,12 @@ void WorldSession::HandleSwapItem(WorldPackets::Item::SwapItem& swapItem)
         return;
     }
 
+    if (InventoryResult const result = _player->GetAccountBank()->CheckOldBankSwap(src, dst); result != EQUIP_ERR_OK)
+    {
+        _player->SendEquipError(result, _player->GetItemByPos(src), _player->GetItemByPos(dst));
+        return;
+    }
+
     _player->SwapItem(src, dst);
 }
 
@@ -186,6 +211,13 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
         return;
 
     Item* dstItem = _player->GetItemByPos(dest);
+    msg = _player->GetAccountBank()->CheckOldBankSwap(src, dest);
+    if (msg != EQUIP_ERR_OK)
+    {
+        _player->SendEquipError(msg, srcItem, dstItem);
+        return;
+    }
+
     if (!dstItem)                                      // empty slot, simple case
     {
         _player->RemoveItem(autoEquipItem.PackSlot, autoEquipItem.Slot, true);
@@ -500,6 +532,17 @@ void WorldSession::HandleBuybackItem(WorldPackets::Item::BuyBackItem& packet)
             return;
         }
 
+        // A stack that was sold from the digital storage can be too large for the slots, so it goes back whole
+        DigitalStorage* storage = _player->GetDigitalStorage();
+        if (pItem->GetCount() > pItem->GetMaxStackCount() && storage->GetMoveInRefusal(pItem).empty())
+        {
+            _player->ModifyMoney(-int32(price));
+            _player->RemoveItemFromBuyBackSlot(packet.Slot, false);
+            pItem->DestroyForPlayer(_player);
+            storage->MoveIn(pItem);
+            return;
+        }
+
         ItemPosCountVec dest;
         InventoryResult msg = _player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, pItem, false);
         if (msg == EQUIP_ERR_OK)
@@ -529,7 +572,14 @@ void WorldSession::HandleBuyItemInSlotOpcode(WorldPackets::Item::BuyItemInSlot& 
     if (packet.ContainerGUID == GetPlayer()->GetGUID()) // The client sends the player guid when trying to store an item in the default backpack
         bag = INVENTORY_SLOT_BAG_0;
     else if (Item* bagItem = _player->GetItemByGuid(packet.ContainerGUID))
+    {
         bag = bagItem->GetSlot();
+        if (_player->GetAccountBank()->IsActive() && Player::IsBankPos(bagItem->GetPos()))
+        {
+            _player->SendEquipError(EQUIP_ERR_WRONG_SLOT);
+            return;
+        }
+    }
     else
         return;
 
@@ -665,6 +715,11 @@ void WorldSession::HandleAutoStoreBagItemOpcode(WorldPackets::Item::AutoStoreBag
     }
 
     uint16 src = item->GetPos();
+    if (_player->GetAccountBank()->IsIntoOldBank(src, uint16(packet.ContainerSlotB << 8 | NULL_SLOT)))
+    {
+        _player->SendEquipError(EQUIP_ERR_WRONG_SLOT, item);
+        return;
+    }
 
     // check unequip potability for equipped items and bank bags
     if (_player->IsEquipmentPos(src) || _player->IsBagPos(src))

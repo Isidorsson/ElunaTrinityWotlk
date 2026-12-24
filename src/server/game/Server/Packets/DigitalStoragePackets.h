@@ -18,6 +18,7 @@
 #ifndef DigitalStoragePackets_h__
 #define DigitalStoragePackets_h__
 
+#include "InventoryArrangement.h"
 #include "Packet.h"
 #include "ObjectGuid.h"
 #include <unordered_set>
@@ -28,7 +29,7 @@ namespace WorldPackets
 {
     namespace DigitalStorage
     {
-        constexpr uint8 PROTOCOL_VERSION = 1;
+        constexpr uint8 PROTOCOL_VERSION = 2;
         constexpr std::size_t MAX_TEXT_LENGTH = 80;
         constexpr uint32 UNLIMITED = 0xFFFFFFFF;            ///< as the capacity of a page
 
@@ -42,12 +43,18 @@ namespace WorldPackets
             Merge       = 5,
             Expand      = 6,
             Favorite    = 7,
-            SetTag      = 8,
+            Retired     = 8,                                ///< was SetTag, always refused
             Use         = 9,
             Equip       = 10,
             Sell        = 11,
             Destroy     = 12,
             CraftSource = 13,                               ///< the count is a CraftSource
+            Place       = 14,                               ///< the count is the GUID of the item it goes in front of
+            SetGroup    = 15,                               ///< the count is the group, 0 for none
+            SaveGroup   = 16,                               ///< the count is the group, 0 for a new one. Without a text it is deleted
+            MoveGroup   = 17,                               ///< the count is the group, the item GUID the one it goes in front of, 0: last
+            KeepOrder   = 18,
+            SellJunk    = 19,
 
             Max
         };
@@ -70,6 +77,8 @@ namespace WorldPackets
             Material    = 3,
             Other       = 4,
             Favorite    = 5,
+            New         = 6,
+            Quest       = 7,
 
             Max
         };
@@ -79,9 +88,10 @@ namespace WorldPackets
             Name        = 0,
             Quality     = 1,
             Count       = 2,
-            Category    = 3,
-            Tag         = 4,
+            Type        = 3,
+            Retired     = 4,                                ///< was the tag, not valid any more
             ItemLevel   = 5,
+            Own         = 6,                                ///< the places the player gave
 
             Max
         };
@@ -92,6 +102,12 @@ namespace WorldPackets
             Unavailable = 1,
             Busy        = 2,
             Refused     = 3
+        };
+
+        enum class RequestFlags : uint8
+        {
+            None        = 0,
+            Reverse     = 1
         };
 
         class Request final : public ClientPacket
@@ -107,7 +123,7 @@ namespace WorldPackets
             DigitalStorage::Action Action = DigitalStorage::Action::Browse;
             uint32 RequestID = 0;                           ///< never 0, that marks a page nobody asked for
             uint32 ItemLowGUID = 0;
-            uint32 Count = 0;                               ///< the quoted price for Expand
+            uint32 Count = 0;                               ///< the quoted price for Expand, the entry for Use and Equip without a GUID
             uint32 Offset = 0;
             uint8 PageSize = 0;
             DigitalStorage::Category Category = DigitalStorage::Category::All;
@@ -115,8 +131,9 @@ namespace WorldPackets
             uint8 DestBag = 0;
             uint8 DestSlot = 0;
             ObjectGuid Target;                              ///< vendor for Sell, unit for Use
-            std::string Text;                               ///< the tag for SetTag
+            std::string Text;                               ///< the name for SaveGroup
             std::string Search;
+            RequestFlags Flags = RequestFlags::None;
         };
 
         class Hello final : public ServerPacket
@@ -144,7 +161,14 @@ namespace WorldPackets
             std::string Link;                               ///< only the "item:..." part
             std::string Name;
             std::string Icon;
-            std::string Tag;
+            uint32 NewSerial = 0;                           ///< higher for what was received later, 0: not new
+        };
+
+        /// How many rows of the filtered list belong to a group. The parts follow each other in the list.
+        struct PagePart
+        {
+            uint8 GroupId = 0;                              ///< 0: what is in no group
+            uint32 Count = 0;
         };
 
         class Page final : public ServerPacket
@@ -164,6 +188,29 @@ namespace WorldPackets
             DigitalStorage::Status Status = DigitalStorage::Status::Ok;
             std::string Message;
             std::vector<PageRow> Rows;                      ///< at most 255
+            std::vector<PagePart> Parts;
+        };
+
+        /// The stored items are not what they were. A window that is open asks for its page again.
+        class Changed final : public ServerPacket
+        {
+        public:
+            Changed() : ServerPacket(SMSG_DIGITAL_STORAGE, 2) { }
+
+            WorldPacket const* Write() override;
+        };
+
+        /// The groups in the order of the list.
+        class Arrangement final : public ServerPacket
+        {
+        public:
+            Arrangement(bool hasOwnOrder, std::vector<InventoryArrangement::Group> const& groups)
+                : ServerPacket(SMSG_DIGITAL_STORAGE, 4 + groups.size() * 16), HasOwnOrder(hasOwnOrder), Groups(groups) { }
+
+            WorldPacket const* Write() override;
+
+            bool HasOwnOrder;
+            std::vector<InventoryArrangement::Group> const& Groups;
         };
 
         struct StoredCount

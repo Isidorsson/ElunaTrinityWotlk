@@ -16,6 +16,7 @@
  */
 
 #include "WorldSession.h"
+#include "AccountBank.h"
 #include "ArenaTeamMgr.h"
 #include "CalendarMgr.h"
 #include "CharacterCache.h"
@@ -225,6 +226,18 @@ bool LoginQueryHolder::Initialize()
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_DIGITAL_STORAGE_FAVORITES);
     stmt->setUInt32(0, lowGuid);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_INVENTORY_GROUPS);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUPS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_INVENTORY_GROUP_ITEMS);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUP_ITEMS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_INVENTORY_PLACES);
+    stmt->setUInt32(0, lowGuid);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_PLACES, stmt);
 
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ACCOUNT_BANK_ITEMS);
     stmt->setUInt32(0, m_accountId);
@@ -1583,6 +1596,12 @@ void WorldSession::HandleEquipmentSetUse(WorldPacket& recvData)
         if (_player->CanEquipItem(i, dstpos, item, true) != EQUIP_ERR_OK)
             continue;
 
+        if (InventoryResult const result = _player->GetAccountBank()->CheckOldBankSwap(item->GetPos(), dstpos); result != EQUIP_ERR_OK)
+        {
+            _player->SendEquipError(result, item, _player->GetItemByPos(dstpos));
+            continue;
+        }
+
         _player->SwapItem(item->GetPos(), dstpos);
     }
 
@@ -1947,17 +1966,16 @@ void WorldSession::HandleCharRaceOrFactionChangeCallback(std::shared_ptr<WorldPa
                 uint32 item_alliance = it->first;
                 uint32 item_horde = it->second;
 
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
-                stmt->setUInt32(0, (newTeam == ALLIANCE ? item_alliance : item_horde));
-                stmt->setUInt32(1, (newTeam == ALLIANCE ? item_horde : item_alliance));
-                stmt->setUInt32(2, lowGuid);
-                trans->Append(stmt);
-
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_DIGITAL_STORAGE_FACTION_CHANGE);
-                stmt->setUInt32(0, (newTeam == ALLIANCE ? item_alliance : item_horde));
-                stmt->setUInt32(1, (newTeam == ALLIANCE ? item_horde : item_alliance));
-                stmt->setUInt32(2, lowGuid);
-                trans->Append(stmt);
+                // The items, and what the player keeps by the kind of item
+                for (CharacterDatabaseStatements index : { CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE, CHAR_UPD_DIGITAL_STORAGE_FACTION_CHANGE,
+                    CHAR_UPD_DIGITAL_STORAGE_FAVORITE_FACTION_CHANGE, CHAR_UPD_INVENTORY_GROUP_ITEM_FACTION_CHANGE, CHAR_UPD_INVENTORY_PLACE_FACTION_CHANGE })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(index);
+                    stmt->setUInt32(0, (newTeam == ALLIANCE ? item_alliance : item_horde));
+                    stmt->setUInt32(1, (newTeam == ALLIANCE ? item_horde : item_alliance));
+                    stmt->setUInt32(2, lowGuid);
+                    trans->Append(stmt);
+                }
             }
 
             // Delete all current quests

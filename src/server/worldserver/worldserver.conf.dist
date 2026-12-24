@@ -3395,7 +3395,8 @@ DigitalStorage.UpgradeCost = 1000000
 #    AccountBank.Enable
 #        Description: All characters of a game account share one bank, in place of a bank for each
 #                     character. What is in the bank of a character moves over at its next login.
-#                     Needs a client that knows this bank.
+#                     After that nothing can be put in there, only taken out. Items that stack go
+#                     up to 1000 in one place. Needs a client that knows this bank.
 #        Important:   Keep CharacterDatabase.WorkerThreads at 1, see there.
 #        Default:     1 - (Enabled)
 #                     0 - (Disabled, every character has its own bank again. The items in the
@@ -3407,7 +3408,8 @@ AccountBank.Enable = 1
 #    AccountBank.Crafting
 #        Description: Recipes of professions can use materials from the account bank, anywhere.
 #        Default:     1 - (Enabled)
-#                     0 - (Disabled, only from the bags and the digital storage)
+#                     0 - (Disabled, only from the inventory. The client does not know then what is
+#                          in the bank, so item tooltips do not show it)
 
 AccountBank.Crafting = 1
 

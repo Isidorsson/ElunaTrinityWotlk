@@ -37,6 +37,7 @@ namespace WorldPackets
             Withdraw    = 2,
             Move        = 3,
             Sort        = 4,
+            DepositMaterials = 5,                           ///< everything the character does not need at hand
 
             Max
         };
@@ -67,7 +68,7 @@ namespace WorldPackets
             uint8 Slot = 0;
             uint32 ItemLowGUID = 0;
             uint32 Count = 0;                               ///< 0: all
-            uint8 Bag = 0;
+            uint8 Bag = 0;                                  ///< with BagSlot, both 255: the item has no slot, or any place will do
             uint8 BagSlot = 0;
             uint16 DestTab = 0;
             uint8 DestSlot = 0;                             ///< 255: anywhere in the bank

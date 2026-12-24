@@ -34,6 +34,7 @@ EndScriptData */
 #include "Player.h"
 #include "PlayerDump.h"
 #include "ReputationMgr.h"
+#include "StringFormat.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -509,6 +510,17 @@ public:
                 handler->SetSentErrorMessage(true);
                 return false;
             }
+        }
+
+        // Nobody else can take these out, and the character could not reach them any more
+        QueryResult boundItems = CharacterDatabase.PQuery("SELECT COUNT(*) FROM account_bank_item ab INNER JOIN item_instance ii ON ii.guid = ab.item WHERE ab.account = {} AND ab.bound_guid = {}",
+            oldAccountId, player->GetGUID().GetCounter());
+        if (uint64 const count = boundItems ? (*boundItems)[0].GetUInt64() : 0)
+        {
+            handler->SendSysMessage(Trinity::StringFormat("{} cannot be moved: {} soulbound {} of this character {} in the account bank. Take {} out first.",
+                player->GetName(), count, count == 1 ? "item" : "items", count == 1 ? "is" : "are", count == 1 ? "it" : "them"));
+            handler->SetSentErrorMessage(true);
+            return false;
         }
 
         if (Player* onlinePlayer = player->GetConnectedPlayer())

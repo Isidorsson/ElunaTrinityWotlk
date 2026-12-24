@@ -27,12 +27,17 @@ namespace WorldPackets
             Page        = 1,
             Counts      = 2,
             Favorites   = 3,
-            Crafting    = 4
+            Crafting    = 4,
+            Arrangement = 5,
+            Changed     = 6
         };
 
         void Request::Read()
         {
             _worldPacket >> Version;
+            if (Version != PROTOCOL_VERSION)
+                return;
+
             Action = DigitalStorage::Action(_worldPacket.read<uint8>());
             _worldPacket >> RequestID;
             _worldPacket >> ItemLowGUID;
@@ -46,6 +51,7 @@ namespace WorldPackets
             _worldPacket >> Target;
             _worldPacket >> Text;
             _worldPacket >> Search;
+            Flags = RequestFlags(_worldPacket.read<uint8>());
         }
 
         bool Request::IsValid() const
@@ -56,10 +62,10 @@ namespace WorldPackets
                 && PageSize != 0
                 && Category < DigitalStorage::Category::Max
                 && Sort < SortOrder::Max
+                && Sort != SortOrder::Retired
                 && Text.size() <= MAX_TEXT_LENGTH
                 && Search.size() <= MAX_TEXT_LENGTH
-                && _worldPacket.rpos() == _worldPacket.size()
-                && _worldPacket.contents()[_worldPacket.size() - 1] == 0; // ReadCString also accepts an unfinished text
+                && _worldPacket.rpos() == _worldPacket.size();
         }
 
         WorldPacket const* Hello::Write()
@@ -86,7 +92,7 @@ namespace WorldPackets
             data << row.Link;
             data << row.Name;
             data << row.Icon;
-            data << row.Tag;
+            data << uint32(row.NewSerial);
 
             return data;
         }
@@ -107,6 +113,36 @@ namespace WorldPackets
             _worldPacket << uint8(Rows.size());
             for (PageRow const& row : Rows)
                 _worldPacket << row;
+
+            _worldPacket << uint8(Parts.size());
+            for (PagePart const& part : Parts)
+            {
+                _worldPacket << uint8(part.GroupId);
+                _worldPacket << uint32(part.Count);
+            }
+
+            return &_worldPacket;
+        }
+
+        WorldPacket const* Changed::Write()
+        {
+            _worldPacket << uint8(PROTOCOL_VERSION);
+            _worldPacket << uint8(MessageType::Changed);
+
+            return &_worldPacket;
+        }
+
+        WorldPacket const* Arrangement::Write()
+        {
+            _worldPacket << uint8(PROTOCOL_VERSION);
+            _worldPacket << uint8(MessageType::Arrangement);
+            _worldPacket << uint8(HasOwnOrder);
+            _worldPacket << uint8(Groups.size());
+            for (InventoryArrangement::Group const& group : Groups)
+            {
+                _worldPacket << uint8(group.Id);
+                _worldPacket << group.Name;
+            }
 
             return &_worldPacket;
         }

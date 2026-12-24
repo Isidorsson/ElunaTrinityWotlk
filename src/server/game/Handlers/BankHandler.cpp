@@ -72,6 +72,13 @@ void WorldSession::HandleAutoBankItemOpcode(WorldPackets::Bank::AutoBankItem& pa
     if (!item)
         return;
 
+    // The bank of the character itself is out of sight then, it can only be emptied
+    if (_player->GetAccountBank()->IsActive())
+    {
+        _player->SendEquipError(EQUIP_ERR_WRONG_SLOT, item, nullptr);
+        return;
+    }
+
     ItemPosCountVec dest;
     InventoryResult msg = _player->CanBankItem(NULL_BAG, NULL_SLOT, dest, item, false);
     if (msg != EQUIP_ERR_OK)
@@ -121,6 +128,12 @@ void WorldSession::HandleAutoStoreBankItemOpcode(WorldPackets::Bank::AutoStoreBa
     }
     else                                                                // moving from inventory to bank
     {
+        if (_player->GetAccountBank()->IsActive())
+        {
+            _player->SendEquipError(EQUIP_ERR_WRONG_SLOT, item, nullptr);
+            return;
+        }
+
         ItemPosCountVec dest;
         InventoryResult msg = _player->CanBankItem(NULL_BAG, NULL_SLOT, dest, item, false);
         if (msg != EQUIP_ERR_OK)

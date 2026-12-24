@@ -4745,6 +4745,7 @@ void Player::DurabilityRepairAll(bool takeCost, float discountMod, bool guildBan
         for (auto const& [item, cost] : itemRepairCostStore)
             DurabilityRepair(item->GetPos(), false, 0.f);
 
+        _digitalStorage->RepairAll();
         return;
     }
 
@@ -11762,6 +11763,7 @@ Item* Player::StoreNewItem(ItemPosCountVec const& pos, uint32 itemId, bool updat
 
         item = StoreItem(pos, item, update);
 
+        _digitalStorage->OnItemReceived(itemId);
         ItemAddedQuestCheck(itemId, count);
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_RECEIVE_EPIC_ITEM, itemId, count);
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, itemId, count);
@@ -11929,6 +11931,7 @@ Item* Player::EquipNewItem(uint16 pos, uint32 item, bool update)
     {
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_RECEIVE_EPIC_ITEM, item, 1);
         Item* equippedItem = EquipItem(pos, pItem, update);
+        _digitalStorage->OnItemReceived(item);
         ItemAddedQuestCheck(item, 1);
         return equippedItem;
     }
@@ -13190,6 +13193,9 @@ void Player::AddItemToBuyBackSlot(Item* pItem)
         m_items[slot] = pItem;
         time_t base = GameTime::GetGameTime();
         uint32 etime = uint32(base - m_logintime + (30 * 3600));
+        // Several sales in one second still have an order, else the last one would push out the one before
+        for (uint32 i = BUYBACK_SLOT_START; i < BUYBACK_SLOT_END; ++i)
+            etime = std::max(etime, GetUInt32Value(PLAYER_FIELD_BUYBACK_TIMESTAMP_1 + i - BUYBACK_SLOT_START) + 1);
         uint32 eslot = slot - BUYBACK_SLOT_START;
 
         SetGuidValue(PLAYER_FIELD_VENDORBUYBACK_SLOT_1 + (eslot * 2), pItem->GetGUID());
@@ -16173,6 +16179,8 @@ void Player::SetQuestSlot(uint16 slot, uint32 quest_id, uint32 timer /*= 0*/)
     SetUInt32Value(PLAYER_QUEST_LOG_1_1 + slot * MAX_QUEST_OFFSET + QUEST_COUNTS_OFFSET, 0);
     SetUInt32Value(PLAYER_QUEST_LOG_1_1 + slot * MAX_QUEST_OFFSET + QUEST_COUNTS_OFFSET + 1, 0);
     SetUInt32Value(PLAYER_QUEST_LOG_1_1 + slot * MAX_QUEST_OFFSET + QUEST_TIME_OFFSET, timer);
+
+    _digitalStorage->OnQuestLogChanged();
 }
 
 void Player::SetQuestSlotCounter(uint16 slot, uint8 counter, uint16 count)
@@ -17682,9 +17690,12 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
     // must be before inventory (some items required reputation check)
     m_reputationMgr->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_REPUTATION));
 
-    _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
+    std::vector<Item*> const homelessItems = _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
+    _digitalStorage->LoadArrangementFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUPS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUP_ITEMS),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY_PLACES));
     _digitalStorage->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_ITEMS),
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES));
+    _PlaceHomelessItems(homelessItems);
     _accountBank->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK));
 
     // update items with duration and realtime
@@ -18022,7 +18033,7 @@ void Player::LoadCorpse(PreparedQueryResult result)
     RemoveAtLoginFlag(AT_LOGIN_RESURRECT);
 }
 
-void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
+std::vector<Item*> Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
 {
     //           0          1            2                3      4         5        6      7             8                 9          10          11    12
     // SELECT guid, itemEntry, creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text,
@@ -18038,12 +18049,14 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
     //NOTE2: the "order by `slot`" is needed because mainhand weapons are (wrongly?)
     //expected to be equipped before offhand items (@todo fixme)
 
+    std::vector<Item*> homelessItems;
     if (result)
     {
         uint32 zoneId = GetZoneId();
 
         std::map<ObjectGuid, Bag*> bagMap;                               // fast guid lookup for bags
         std::map<ObjectGuid, Item*> invalidBagMap;                       // fast guid lookup for bags
+        ObjectGuid::LowType hiddenBagGuid = 0;
         std::list<Item*> problematicItems;
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
@@ -18052,6 +18065,10 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         do
         {
             Field* fields = result->Fetch();
+            // before it is loaded, which fails if its template is gone
+            if (fields[1].GetUInt32() == DigitalStorage::INVENTORY_BAG)
+                hiddenBagGuid = fields[0].GetUInt32();
+
             if (Item* item = _LoadItem(trans, zoneId, timeDiff, fields))
             {
                 ObjectGuid bagGuid = fields[13].GetUInt32() ? ObjectGuid::Create<HighGuid::Item>(fields[13].GetUInt32()) : ObjectGuid::Empty;
@@ -18110,6 +18127,14 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                         if (err == EQUIP_ERR_OK)
                             item = StoreItem(dest, item, true);
                     }
+                    else if (hiddenBagGuid && bagGuid.GetCounter() == hiddenBagGuid)
+                    {
+                        // All a character has can be in this bag. It finds a place when the digital storage is loaded.
+                        TC_LOG_ERROR("entities.player", "Player::_LoadInventory: Player '{}' ({}) has item ({}, entry: {}, slot: {}) in an inventory bag that could not be loaded.",
+                            GetName(), GetGUID().ToString(), item->GetGUID().ToString(), item->GetEntry(), slot);
+                        homelessItems.push_back(item);
+                        continue;
+                    }
                     else if (invalidBagMap.find(bagGuid) != invalidBagMap.end())
                     {
                         std::map<ObjectGuid, Item*>::iterator invalidBagItr = invalidBagMap.find(bagGuid);
@@ -18120,9 +18145,7 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                     {
                         TC_LOG_ERROR("entities.player", "Player::_LoadInventory: Player '{}' ({}) has item ({}, entry: {}) which doesnt have a valid bag (Bag {}, slot: {}). Possible cheat?",
                             GetName(), GetGUID().ToString(), item->GetGUID().ToString(), item->GetEntry(), bagGuid, slot);
-                        item->DeleteFromInventoryDB(trans);
-                        delete item;
-                        continue;
+                        err = EQUIP_ERR_INTERNAL_BAG_ERROR;
                     }
 
                 }
@@ -18142,23 +18165,48 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
 
         m_itemUpdateQueueBlocked = false;
 
-        // Send problematic items by mail
-        while (!problematicItems.empty())
-        {
-            std::string subject = GetSession()->GetTrinityString(LANG_NOT_EQUIPPED_ITEM);
-
-            MailDraft draft(subject, "There were problems with equipping item(s).");
-            for (uint8 i = 0; !problematicItems.empty() && i < MAX_MAIL_ITEMS; ++i)
-            {
-                draft.AddItem(problematicItems.front());
-                problematicItems.pop_front();
-            }
-            draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED | MAIL_CHECK_MASK_NOT_RETURNABLE);
-        }
+        _MailProblematicItems(trans, std::move(problematicItems));
         CharacterDatabase.CommitTransaction(trans);
     }
     //if (IsAlive())
     _ApplyAllItemMods();
+    return homelessItems;
+}
+
+void Player::_PlaceHomelessItems(std::vector<Item*> const& items)
+{
+    if (items.empty())
+        return;
+
+    // They leave the inventory in the same transaction that gives them a new place
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    std::list<Item*> problematicItems;
+    for (Item* item : items)
+    {
+        item->DeleteFromInventoryDB(trans);
+        if (!_digitalStorage->Rescue(item))
+            problematicItems.push_back(item);
+    }
+
+    _digitalStorage->SaveToDB(trans);
+    _MailProblematicItems(trans, std::move(problematicItems));
+    CharacterDatabase.CommitTransaction(trans);
+}
+
+void Player::_MailProblematicItems(CharacterDatabaseTransaction trans, std::list<Item*> items)
+{
+    while (!items.empty())
+    {
+        std::string subject = GetSession()->GetTrinityString(LANG_NOT_EQUIPPED_ITEM);
+
+        MailDraft draft(subject, "There were problems with equipping item(s).");
+        for (uint8 i = 0; !items.empty() && i < MAX_MAIL_ITEMS; ++i)
+        {
+            draft.AddItem(items.front());
+            items.pop_front();
+        }
+        draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED | MAIL_CHECK_MASK_NOT_RETURNABLE);
+    }
 }
 
 Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields)

@@ -19,6 +19,7 @@
 #include "AccountMgr.h"
 #include "Common.h"
 #include "DatabaseEnv.h"
+#include "DigitalStorage.h"
 #include "Item.h"
 #include "Language.h"
 #include "Log.h"
@@ -158,7 +159,9 @@ void WorldSession::moveItems(Item* myItems[], Item* hisItems[])
                 if (myItems[i]->IsBOPTradeable())
                     myItems[i]->SetCreatePlayedTime(trader->GetTotalPlayedTime()-(_player->GetTotalPlayedTime()-myItems[i]->GetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME)));
                 // store
+                uint32 const entry = myItems[i]->GetEntry();
                 trader->MoveItemToInventory(traderDst, myItems[i], true, true);
+                trader->GetDigitalStorage()->OnItemReceived(entry);
             }
             if (hisItems[i])
             {
@@ -176,7 +179,9 @@ void WorldSession::moveItems(Item* myItems[], Item* hisItems[])
                 if (hisItems[i]->IsBOPTradeable())
                     hisItems[i]->SetCreatePlayedTime(_player->GetTotalPlayedTime()-(trader->GetTotalPlayedTime()-hisItems[i]->GetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME)));
                 // store
+                uint32 const entry = hisItems[i]->GetEntry();
                 _player->MoveItemToInventory(playerDst, hisItems[i], true, true);
+                _player->GetDigitalStorage()->OnItemReceived(entry);
             }
         }
         else

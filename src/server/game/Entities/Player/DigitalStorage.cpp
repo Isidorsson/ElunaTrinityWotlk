@@ -36,7 +36,6 @@
 #include "World.h"
 #include "WorldSession.h"
 #include <limits>
-#include <mutex>
 #include <tuple>
 
 namespace Packets = WorldPackets::DigitalStorage;
@@ -50,6 +49,9 @@ namespace
     constexpr uint32 KEEP_WITHDRAWN_TIME = 30 * IN_MILLISECONDS;
     constexpr uint32 MAX_REQUESTS_PER_SECOND = 20;
     constexpr uint32 MAX_MOVES_PER_STEP = 40;
+
+    constexpr std::string_view INVENTORY_IS_FULL = "Your inventory is full.";
+    constexpr std::string_view TOO_MUCH_MONEY = "You cannot carry that much money.";
 
     /// Stops overflow while the storage itself looks for a free slot.
     class MoveScope
@@ -93,6 +95,11 @@ namespace
         return item->GetTemplate()->GetClass() == ITEM_CLASS_QUIVER;
     }
 
+    bool IsDamaged(Item const* item)
+    {
+        return item->GetUInt32Value(ITEM_FIELD_DURABILITY) < item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+    }
+
     ItemEffect const* GetUseEffect(ItemTemplate const* itemTemplate)
     {
         auto itr = std::ranges::find_if(itemTemplate->Effects, [](ItemEffect const& effect) { return effect.SpellID > 0 && effect.TriggerType == ITEM_SPELLTRIGGER_ON_USE; });
@@ -122,28 +129,14 @@ namespace
         return false;
     }
 
-    /// Equipment sets and scripts (runecarving) know what can be worn by its GUID, and merging gives up one of the two.
-    bool IsMergeable(ItemTemplate const* itemTemplate)
+    std::string FormatMoney(uint64 copper)
     {
-        InventoryType const inventoryType = itemTemplate->GetInventoryType();
-        return inventoryType == INVTYPE_NON_EQUIP || inventoryType == INVTYPE_AMMO;
-    }
+        std::string text;
+        for (auto const& [amount, letter] : { std::make_pair(copper / GOLD, 'g'), std::make_pair(copper % GOLD / SILVER, 's'), std::make_pair(copper % SILVER, 'c') })
+            if (amount)
+                text += Trinity::StringFormat("{}{}{}", text.empty() ? "" : " ", amount, letter);
 
-    /// Removes what would break links in the chat (|), a character dump (\) or the layout.
-    std::string CleanTag(std::string const& text)
-    {
-        std::wstring tag;
-        if (!Utf8toWStr(text, tag))
-            return "";
-
-        std::erase_if(tag, [](wchar_t letter) { return letter < L' ' || letter == L'\x7F' || letter == L'|' || letter == L'\\'; });
-        tag.erase(0, tag.find_first_not_of(L' '));
-        if (tag.size() > DigitalStorage::MAX_TAG_LENGTH)
-            tag.resize(DigitalStorage::MAX_TAG_LENGTH);
-        tag.erase(tag.find_last_not_of(L' ') + 1);
-
-        std::string result;
-        return WStrToUtf8(tag, result) ? result : "";
+        return text;
     }
 }
 
@@ -219,7 +212,7 @@ Packets::Category GetCategory(ItemTemplate const* itemTemplate)
         {
             case EQUIP_ERR_INV_FULL:
             case EQUIP_ERR_BAG_FULL:
-                return "Your inventory is full.";
+                return INVENTORY_IS_FULL;
             case EQUIP_ERR_ITEM_MAX_COUNT:
             case EQUIP_ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS:
                 return "You cannot carry more of those.";
@@ -254,17 +247,22 @@ Packets::Category GetCategory(ItemTemplate const* itemTemplate)
 }
 
 DigitalStorage::DigitalStorage(Player* owner) : _owner(owner), _capacity(0), _craftSource(Packets::CraftSource::Bags), _isLoaded(false), _areSettingsChanged(false), _isMoving(false), _keptItems(std::make_shared<std::vector<Item const*>>()), _areWornBagsExplained(false),
-    _isAnnounced(false), _isPagePending(false), _areCountsPending(false), _areFavoritesPending(false), _isCraftSourcePending(false), _lastRefillTime(0), _requestWindowStart(0), _requestsInWindow(0)
+    _isAnnounced(false), _isChangePending(false), _isArrangementPending(false), _areCountsPending(false), _areFavoritesPending(false), _isCraftSourcePending(false), _lastRefillTime(0), _requestWindowStart(0), _requestsInWindow(0)
 {
 }
 
 DigitalStorage::~DigitalStorage()
 {
-    for (auto const& [guid, stack] : _stacks)
-        delete stack.Object;
+    for (auto const& [guid, item] : _stacks)
+        delete item;
 
     for (Item* item : _garbage)
         delete item;
+}
+
+void DigitalStorage::LoadArrangementFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult places)
+{
+    _arrangement.LoadFromDB(std::move(groups), std::move(members), std::move(places));
 }
 
 void DigitalStorage::LoadFromDB(PreparedQueryResult settings, PreparedQueryResult items, PreparedQueryResult favorites)
@@ -290,6 +288,7 @@ void DigitalStorage::LoadFromDB(PreparedQueryResult settings, PreparedQueryResul
         return;
 
     // Whatever cannot be used is left alone in the database, so that nothing is lost and it can be looked at
+    std::map<std::string, std::vector<uint32>> entriesByTag;
     do
     {
         //       0-12           13    14   15
@@ -319,9 +318,47 @@ void DigitalStorage::LoadFromDB(PreparedQueryResult settings, PreparedQueryResul
         }
 
         item->FSetState(ITEM_UNCHANGED);
-        AddStack(item, fields[14].GetString());
+        AddStack(item);
         _changedStacks.erase(guid);
+        if (std::string const tag = InventoryArrangement::CleanName(fields[14].GetString()); !tag.empty())
+            entriesByTag[tag].push_back(entry);
     } while (items->NextRow());
+
+    if (!entriesByTag.empty())
+        TurnTagsIntoGroups(entriesByTag);
+}
+
+void DigitalStorage::TurnTagsIntoGroups(std::map<std::string, std::vector<uint32>> const& entriesByTag)
+{
+    for (auto const& [tag, entries] : entriesByTag)
+    {
+        auto const itr = std::ranges::find(_arrangement.GetGroups(), tag, &InventoryArrangement::Group::Name);
+        uint8 const group = itr != _arrangement.GetGroups().end() ? itr->Id : _arrangement.AddGroup(tag);
+        if (group == InventoryArrangement::NO_GROUP)
+            break;
+
+        for (uint32 entry : entries)
+            if (_arrangement.GetGroupOf(entry) == InventoryArrangement::NO_GROUP)
+                _arrangement.SetGroupOf(entry, group);
+    }
+
+    // Together, else a group that the player deletes would come back with the next login
+    ObjectGuid::LowType const playerGuid = _owner->GetGUID().GetCounter();
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_DIGITAL_STORAGE_CLEAR_TAGS);
+    stmt->setUInt32(0, playerGuid);
+    trans->Append(stmt);
+    _arrangement.SaveToDB(trans, playerGuid);
+    CharacterDatabase.CommitTransaction(trans);
+}
+
+bool DigitalStorage::Rescue(Item* item)
+{
+    if (!IsActive() || !GetStoreRefusal(item).empty() || !HasRoomFor(item))
+        return false;
+
+    Keep(item);
+    return true;
 }
 
 void DigitalStorage::SaveToDB(CharacterDatabaseTransaction trans)
@@ -368,16 +405,14 @@ void DigitalStorage::SaveToDB(CharacterDatabaseTransaction trans)
 
     for (ObjectGuid::LowType guid : _changedStacks)
     {
-        Stack const& stack = _stacks.at(guid);
         Item::DeleteFromInventoryDB(trans, guid);
 
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_DIGITAL_STORAGE_ITEM);
         stmt->setUInt32(0, guid);
         stmt->setUInt32(1, playerGuid);
-        stmt->setString(2, stack.Tag);
         trans->Append(stmt);
 
-        stack.Object->SaveToDB(trans);
+        _stacks.at(guid)->SaveToDB(trans);
     }
     _changedStacks.clear();
 
@@ -389,6 +424,8 @@ void DigitalStorage::SaveToDB(CharacterDatabaseTransaction trans)
         trans->Append(stmt);
     }
     _changedFavorites.clear();
+
+    _arrangement.SaveToDB(trans, playerGuid);
 }
 
 void DigitalStorage::DeleteFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType playerGuid)
@@ -404,6 +441,8 @@ void DigitalStorage::DeleteFromDB(CharacterDatabaseTransaction trans, ObjectGuid
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_DIGITAL_STORAGE_FAVORITES);
     stmt->setUInt32(0, playerGuid);
     trans->Append(stmt);
+
+    InventoryArrangement::DeleteFromDB(trans, playerGuid);
 }
 
 DigitalStorage::Outcome DigitalStorage::Refuse(std::string_view message)
@@ -451,14 +490,14 @@ uint32 DigitalStorage::GetItemCount(uint32 entry, Item const* skipItem /*= nullp
     uint32 count = 0;
     if (auto itr = _stacksByEntry.find(entry); itr != _stacksByEntry.end())
         for (ObjectGuid::LowType guid : itr->second)
-            if (Item const* item = _stacks.at(guid).Object; item != skipItem)
+            if (Item const* item = _stacks.at(guid); item != skipItem)
                 count += item->GetCount();
 
     // the same rule as in Player::GetItemCount: gems in sockets count when a gem is checked
     if (skipItem && skipItem->GetTemplate()->GetGemProperties())
-        for (auto const& [guid, stack] : _stacks)
-            if (stack.Object != skipItem && stack.Object->GetTemplate()->GetSocketColor(0))
-                count += stack.Object->GetGemCountWithID(entry) * stack.Object->GetCount();
+        for (auto const& [guid, item] : _stacks)
+            if (item != skipItem && item->GetTemplate()->GetSocketColor(0))
+                count += item->GetGemCountWithID(entry) * item->GetCount();
 
     return count;
 }
@@ -469,9 +508,9 @@ uint32 DigitalStorage::GetItemCountWithLimitCategory(uint32 limitCategory, Item 
         return 0;
 
     uint32 count = 0;
-    for (auto const& [guid, stack] : _stacks)
-        if (stack.Object != skipItem && stack.Object->GetTemplate()->GetItemLimitCategory() == limitCategory)
-            count += stack.Object->GetCount();
+    for (auto const& [guid, item] : _stacks)
+        if (item != skipItem && item->GetTemplate()->GetItemLimitCategory() == limitCategory)
+            count += item->GetCount();
 
     return count;
 }
@@ -483,7 +522,7 @@ bool DigitalStorage::HasTotemCategory(uint32 totemCategory) const
 
     return std::ranges::any_of(_stacks, [&](StackMap::value_type const& pair)
     {
-        Item* item = pair.second.Object;
+        Item* item = pair.second;
         uint32 const itemCategory = item->GetTemplate()->GetTotemCategory();
         return itemCategory && IsTotemCategoryCompatibleWith(itemCategory, totemCategory) && _owner->CanUseItem(item) == EQUIP_ERR_OK;
     });
@@ -491,11 +530,22 @@ bool DigitalStorage::HasTotemCategory(uint32 totemCategory) const
 
 bool DigitalStorage::HasDamagedItems() const
 {
-    return IsActive() && std::ranges::any_of(_stacks, [](StackMap::value_type const& pair)
+    return IsActive() && std::ranges::any_of(_stacks, [](StackMap::value_type const& pair) { return IsDamaged(pair.second); });
+}
+
+void DigitalStorage::RepairAll()
+{
+    if (!IsActive())
+        return;
+
+    for (auto const& [guid, item] : _stacks)
     {
-        Item const* item = pair.second.Object;
-        return item->GetUInt32Value(ITEM_FIELD_DURABILITY) < item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
-    });
+        if (!IsDamaged(item))
+            continue;
+
+        item->SetDurability(item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY));
+        MarkChanged(item);
+    }
 }
 
 uint32 DigitalStorage::DestroyItemCount(uint32 entry, uint32 count)
@@ -511,7 +561,7 @@ uint32 DigitalStorage::DestroyItemCount(uint32 entry, uint32 count)
             break;
 
         auto stack = _stacks.find(itr->second.back());
-        uint32 const part = std::min(count - destroyed, stack->second.Object->GetCount());
+        uint32 const part = std::min(count - destroyed, stack->second->GetCount());
         DestroyPart(stack, part);
         destroyed += part;
     }
@@ -580,7 +630,7 @@ bool DigitalStorage::MakeRoom(ItemTemplate const* incoming, uint32 count, Item c
 bool DigitalStorage::Contains(Item const* item) const
 {
     auto itr = _stacks.find(item->GetGUID().GetCounter());
-    return itr != _stacks.end() && itr->second.Object == item;
+    return itr != _stacks.end() && itr->second == item;
 }
 
 void DigitalStorage::MarkChanged(Item* item)
@@ -609,6 +659,7 @@ void DigitalStorage::Update()
         _owner->SendDirectMessage(hello.Write());
 
         _isAnnounced = isActive;
+        _isArrangementPending = isActive;
         _areCountsPending = isActive;
         _areFavoritesPending = isActive;
         _isCraftSourcePending = isActive;
@@ -626,6 +677,9 @@ void DigitalStorage::Update()
         Tidy();
     }
 
+    if (_isArrangementPending)
+        SendArrangement();
+
     if (_areFavoritesPending)
     {
         Packets::Favorites favorites(_favorites);
@@ -642,9 +696,19 @@ void DigitalStorage::Update()
     if (_areCountsPending)
         SendCounts();
 
-    if (_isPagePending && _browse)
-        SendPage(0, {});
-    _isPagePending = false;
+    // Only a window that is open needs a new page, and only the client knows whether it is
+    if (_isChangePending && _browse)
+        _owner->SendDirectMessage(Packets::Changed().Write());
+    _isChangePending = false;
+}
+
+void DigitalStorage::OnItemReceived(uint32 entry)
+{
+    if (entry == INVENTORY_BAG)
+        return;
+
+    _received.Add(entry);
+    _isChangePending = true;
 }
 
 void DigitalStorage::OnClientEnteredWorld()
@@ -679,7 +743,7 @@ std::string_view DigitalStorage::GetStoreRefusal(Item const* item, bool isForBan
         return "Items you can still trade with your group cannot be stored.";
     // the item itself only knows it while the trade is carried out, not while the window is open
     TradeData const* trade = _owner->GetTradeData();
-    if (item->IsInTrade() || (trade && trade->HasItem(item->GetGUID())))
+    if (item->IsInTrade() || (trade && (trade->HasItem(item->GetGUID()) || trade->GetSpellCastItem() == item)))
         return "That item is being traded.";
     if (item->m_lootGenerated || _owner->GetLootGUID() == item->GetGUID() || sLootItemStorage->HasStoredLoot(item->GetGUID().GetCounter()))
         return "Take everything out of it first.";
@@ -698,6 +762,16 @@ bool DigitalStorage::IsOnActionBar(uint32 entry) const
         ActionButton const& button = pair.second;
         return button.uState != ACTIONBUTTON_DELETED && button.GetType() == ACTION_BUTTON_ITEM && button.GetAction() == entry;
     });
+}
+
+std::unordered_set<uint32> DigitalStorage::GetActionBarEntries() const
+{
+    std::unordered_set<uint32> entries;
+    for (auto const& [index, button] : _owner->GetActionButtons())
+        if (button.uState != ACTIONBUTTON_DELETED && button.GetType() == ACTION_BUTTON_ITEM)
+            entries.insert(button.GetAction());
+
+    return entries;
 }
 
 bool DigitalStorage::IsUsedBySpell(Item const* item) const
@@ -737,7 +811,7 @@ bool DigitalStorage::CanLeaveBagsUnasked(Item const* item, bool allowUsable) con
 
 bool DigitalStorage::CanMerge(Item const* into, Item const* from)
 {
-    if (!IsMergeable(into->GetTemplate()))
+    if (!InventoryArrangement::IsMergeable(into->GetTemplate()))
         return false;
 
     if (into->GetEntry() != from->GetEntry() || into->GetText() != from->GetText())
@@ -763,6 +837,34 @@ Item* DigitalStorage::FindCarried(ObjectGuid::LowType guid) const
     return found;
 }
 
+Item* DigitalStorage::FindStored(ObjectGuid::LowType guid) const
+{
+    if (!IsActive())
+        return nullptr;
+
+    auto itr = _stacks.find(guid);
+    return itr != _stacks.end() ? itr->second : nullptr;
+}
+
+Item* DigitalStorage::FindListed(ObjectGuid::LowType guid) const
+{
+    Item* item = FindStored(guid);
+    return item ? item : FindCarried(guid);
+}
+
+void DigitalStorage::VisitListed(std::function<void(Item const*)> const& visit) const
+{
+    // One list for the player, who does not see where an item is
+    auto visitCarried = [&](Item const* item)
+    {
+        if (item->GetEntry() != INVENTORY_BAG)
+            visit(item);
+    };
+    VisitBagItems(_owner, visitCarried);
+    VisitKeys(_owner, visitCarried);
+    VisitItems(visit);
+}
+
 uint32 DigitalStorage::GetRoomInStacks(Item const* item) const
 {
     auto itr = _stacksByEntry.find(item->GetEntry());
@@ -771,20 +873,25 @@ uint32 DigitalStorage::GetRoomInStacks(Item const* item) const
 
     uint32 room = 0;
     for (ObjectGuid::LowType guid : itr->second)
-        if (Stack const& stack = _stacks.at(guid); stack.Tag.empty() && stack.Object->GetCount() < MAX_STACK_COUNT && CanMerge(stack.Object, item))
-            room += MAX_STACK_COUNT - stack.Object->GetCount();
+        if (Item const* stack = _stacks.at(guid); stack->GetCount() < MAX_STACK_COUNT && CanMerge(stack, item))
+            room += MAX_STACK_COUNT - stack->GetCount();
 
     return room;
 }
 
-void DigitalStorage::AddStack(Item* item, std::string tag)
+bool DigitalStorage::HasRoomFor(Item const* item) const
+{
+    return GetFreeStacks() || GetRoomInStacks(item) >= item->GetCount();
+}
+
+void DigitalStorage::AddStack(Item* item)
 {
     ObjectGuid::LowType const guid = item->GetGUID().GetCounter();
     item->SetContainedIn(ObjectGuid::Empty);
     item->SetContainer(nullptr);
     item->SetSlot(NULL_SLOT);
 
-    _stacks[guid] = { .Object = item, .Tag = std::move(tag) };
+    _stacks[guid] = item;
     _stacksByEntry[item->GetEntry()].push_back(guid);
     _changedStacks.insert(guid);
     _removedStacks.erase(guid);
@@ -793,7 +900,7 @@ void DigitalStorage::AddStack(Item* item, std::string tag)
 Item* DigitalStorage::RemoveStack(StackMap::iterator itr)
 {
     ObjectGuid::LowType const guid = itr->first;
-    Item* item = itr->second.Object;
+    Item* item = itr->second;
 
     auto byEntry = _stacksByEntry.find(item->GetEntry());
     std::erase(byEntry->second, guid);
@@ -824,7 +931,7 @@ uint32 DigitalStorage::FillUp(Item* target, Item const* item, uint32 count)
     return count - moved;
 }
 
-uint32 DigitalStorage::MergeInto(std::string_view tag, Item const* item)
+uint32 DigitalStorage::MergeIntoStacks(Item const* item)
 {
     uint32 left = item->GetCount();
     auto itr = _stacksByEntry.find(item->GetEntry());
@@ -832,41 +939,108 @@ uint32 DigitalStorage::MergeInto(std::string_view tag, Item const* item)
         return left;
 
     for (ObjectGuid::LowType guid : itr->second)
-    {
-        if (!left)
+        if (!(left = FillUp(_stacks.at(guid), item, left)))
             break;
-
-        if (Stack const& target = _stacks.at(guid); target.Tag == tag)
-            left = FillUp(target.Object, item, left);
-    }
 
     return left;
 }
 
-bool DigitalStorage::StoreFromBags(Item* item)
+void DigitalStorage::Keep(Item* item)
 {
-    if (!GetFreeStacks() && GetRoomInStacks(item) < item->GetCount())
-        return false;
-
-    // No quest checks: the item still counts as carried
-    LiftItem(item);
     RemoveItemFromUpdateQueueOf(item, _owner);
 
-    if (uint32 const left = MergeInto("", item))
+    if (uint32 const left = MergeIntoStacks(item))
     {
-        if (left != item->GetCount())
+        if (left != item->GetCount() || item->GetOwnerGUID() != _owner->GetGUID())
         {
+            item->SetOwnerGUID(_owner->GetGUID());
             item->SetCount(left);
             if (item->GetState() != ITEM_NEW)
                 item->FSetState(ITEM_CHANGED);
         }
-        AddStack(item, "");
+        AddStack(item);
     }
     else
         DiscardItem(item);
 
     OnContentChanged();
+}
+
+bool DigitalStorage::StoreFromBags(Item* item)
+{
+    if (!HasRoomFor(item))
+        return false;
+
+    // No quest checks: the item still counts as carried
+    LiftItem(item);
+    Keep(item);
     return true;
+}
+
+std::string_view DigitalStorage::GetMoveInRefusal(Item* item) const
+{
+    if (!IsActive())
+        return "That does not fit in your inventory.";
+
+    if (std::string_view const refusal = GetStoreRefusal(item); !refusal.empty())
+        return refusal;
+
+    if (!HasRoomFor(item))
+        return Describe(EQUIP_ERR_INV_FULL);
+
+    InventoryResult const result = _owner->CanTakeMoreSimilarItems(item);
+    return result == EQUIP_ERR_OK ? "" : Describe(result);
+}
+
+void DigitalStorage::MoveIn(Item* item)
+{
+    uint32 const entry = item->GetEntry();
+    uint32 const count = item->GetCount();
+    if (item->IsInWorld())
+    {
+        item->RemoveFromWorld();
+        item->DestroyForPlayer(_owner);
+    }
+    Keep(item);
+
+    _owner->ItemAddedQuestCheck(entry, count);
+}
+
+Item* DigitalStorage::MoveOut(Item* item, uint32 count /*= 0*/)
+{
+    auto itr = _stacks.find(item->GetGUID().GetCounter());
+    if (itr == _stacks.end())
+        return nullptr;
+
+    Item* moved = Detach(itr, count ? count : item->GetCount());
+    if (moved)
+        _owner->ItemRemovedQuestCheck(moved->GetEntry(), moved->GetCount());
+    return moved;
+}
+
+std::vector<Item*> DigitalStorage::GetMaterialsForBank() const
+{
+    std::unordered_set<uint32> const questEntries = InventoryList::GetQuestEntries(_owner);
+    std::unordered_set<uint32> const actionBarEntries = GetActionBarEntries();
+    uint32 const ammo = _owner->GetUInt32Value(PLAYER_AMMO_ID);
+
+    std::vector<Item*> items;
+    auto add = [&](Item* item)
+    {
+        ItemTemplate const* itemTemplate = item->GetTemplate();
+        uint32 const entry = item->GetEntry();
+        // Class spells need their reagents, and only those that are carried
+        if (StoredItemText::GetCategory(itemTemplate) != Packets::Category::Material || itemTemplate->GetClass() == ITEM_CLASS_REAGENT)
+            return;
+
+        if (entry != ammo && !questEntries.contains(entry) && !actionBarEntries.contains(entry) && !IsUsedBySpell(item)
+            && !_owner->IsInEquipmentSet(item->GetGUID()) && GetStoreRefusal(item, true).empty())
+            items.push_back(item);
+    };
+    VisitBagItems(_owner, add);
+    if (IsActive())
+        VisitItems(add);
+    return items;
 }
 
 Item* DigitalStorage::CopyPart(Item const* source, uint32 count) const
@@ -889,7 +1063,7 @@ Item* DigitalStorage::CopyPart(Item const* source, uint32 count) const
 InventoryResult DigitalStorage::TakeOut(StackMap::iterator itr, uint32 count, uint8 bag, uint8 slot, Item*& taken)
 {
     MoveScope scope(_isMoving);
-    Item* item = itr->second.Object;
+    Item* item = itr->second;
     uint32 const entry = item->GetEntry();
     uint32 const stored = item->GetCount();
     uint32 const stackSize = std::min(item->GetMaxStackCount(), stored);
@@ -897,7 +1071,6 @@ InventoryResult DigitalStorage::TakeOut(StackMap::iterator itr, uint32 count, ui
 
     // The stored amount goes down first, it counts for the limits of unique items
     bool const isWhole = count == stored;
-    std::string tag = itr->second.Tag;
     if (isWhole)
         RemoveStack(itr);
     else
@@ -916,7 +1089,7 @@ InventoryResult DigitalStorage::TakeOut(StackMap::iterator itr, uint32 count, ui
     if (result != EQUIP_ERR_OK)
     {
         if (isWhole)
-            AddStack(item, std::move(tag));
+            AddStack(item);
         else
             item->SetCount(stored);
         return result;
@@ -933,7 +1106,7 @@ InventoryResult DigitalStorage::TakeOut(StackMap::iterator itr, uint32 count, ui
 
 DigitalStorage::Outcome DigitalStorage::TakeToFreeSlot(StackMap::iterator itr, uint32 count, Item*& taken)
 {
-    ItemTemplate const* itemTemplate = itr->second.Object->GetTemplate();
+    ItemTemplate const* itemTemplate = itr->second->GetTemplate();
     auto findFreeSlot = [&]() -> Optional<std::pair<uint8, uint8>>
     {
         for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
@@ -972,9 +1145,31 @@ DigitalStorage::Outcome DigitalStorage::TakeToFreeSlot(StackMap::iterator itr, u
     return {};
 }
 
+Item* DigitalStorage::Detach(StackMap::iterator itr, uint32 count)
+{
+    Item* item = itr->second;
+    if (count >= item->GetCount())
+    {
+        RemoveStack(itr);
+        RemoveItemFromUpdateQueueOf(item, _owner);
+        OnContentChanged();
+        return item;
+    }
+
+    Item* part = CopyPart(item, count);
+    if (!part)
+        return nullptr;
+
+    part->SetContainedIn(ObjectGuid::Empty);
+    part->SetSlot(NULL_SLOT);
+    item->SetCount(item->GetCount() - count);
+    MarkChanged(item);
+    return part;
+}
+
 void DigitalStorage::DestroyPart(StackMap::iterator itr, uint32 count)
 {
-    Item* item = itr->second.Object;
+    Item* item = itr->second;
     uint32 const entry = item->GetEntry();
     if (count < item->GetCount())
     {
@@ -1018,15 +1213,20 @@ void DigitalStorage::RefillBags()
 bool DigitalStorage::IsInventoryBagKnown()
 {
     ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(INVENTORY_BAG);
-    if (itemTemplate && itemTemplate->GetClass() == ITEM_CLASS_CONTAINER && itemTemplate->GetInventoryType() == INVTYPE_BAG && itemTemplate->GetContainerSlots())
-        return true;
+    return itemTemplate && itemTemplate->GetClass() == ITEM_CLASS_CONTAINER && itemTemplate->GetInventoryType() == INVTYPE_BAG && itemTemplate->GetContainerSlots();
+}
 
-    static std::once_flag isLogged;
-    std::call_once(isLogged, []
-    {
-        TC_LOG_ERROR("sql.sql", "DigitalStorage: `item_template` has no bag {}, so characters keep their own bags. See tools/digital-bags/build.py.", INVENTORY_BAG);
-    });
-    return false;
+void DigitalStorage::CheckInventoryBag()
+{
+    if (IsInventoryBagKnown())
+        return;
+
+    QueryResult result = CharacterDatabase.PQuery("SELECT COUNT(*) FROM item_instance WHERE itemEntry = {}", INVENTORY_BAG);
+    if (uint64 const worn = result ? (*result)[0].GetUInt64() : 0)
+        TC_LOG_ERROR("sql.sql", "DigitalStorage: `item_template` has no bag {}, but {} characters have their items in it. Stop the server and run sql/updates/world/3.3.5/2026_12_24_00_world.sql "
+            "on the world database before they log in. Without it their items go to the storage, and what cannot be stored to their mailbox.", INVENTORY_BAG, worn);
+    else
+        TC_LOG_ERROR("sql.sql", "DigitalStorage: `item_template` has no bag {}, so characters keep their own bags. sql/updates/world/3.3.5/2026_12_24_00_world.sql adds it.", INVENTORY_BAG);
 }
 
 Bag* DigitalStorage::GetInventoryBag() const
@@ -1278,7 +1478,7 @@ bool DigitalStorage::MoveTo(Item* item, uint16 place)
 void DigitalStorage::OnContentChanged()
 {
     _areCountsPending = true;
-    _isPagePending = true;
+    _isChangePending = true;
 }
 
 void DigitalStorage::HandleRequest(Packets::Request const& request)
@@ -1286,13 +1486,16 @@ void DigitalStorage::HandleRequest(Packets::Request const& request)
     if (IsRequestTooSoon() || !request.IsValid())
         return;
 
-    _browse = { .Offset = request.Offset, .PageSize = request.PageSize, .Category = request.Category, .Sort = request.Sort, .Search = request.Search };
+    bool const isReversed = AsUnderlyingType(request.Flags) & AsUnderlyingType(Packets::RequestFlags::Reverse);
+    _browse = { .Offset = request.Offset, .PageSize = request.PageSize, .View = { .Category = request.Category, .Sort = request.Sort, .IsReversed = isReversed, .Search = request.Search } };
 
     Outcome outcome;
     if (!IsActive())
-        outcome = { .Status = Packets::Status::Unavailable, .Message = "The digital storage is switched off." };
+        outcome = { .Status = Packets::Status::Unavailable, .Message = "That is switched off on this server." };
     else if (request.Action == Packets::Action::CraftSource)   // nothing moves, so it does not matter what the player is doing
         outcome = SetCraftSource(request.Count);
+    else if (IsArranging(request.Action))
+        outcome = Arrange(request);
     else if (request.Action != Packets::Action::Browse)
     {
         // What is taken out during a trade can be offered in it, and storing something else makes the place for it.
@@ -1312,6 +1515,13 @@ void DigitalStorage::HandleRequest(Packets::Request const& request)
     }
 
     SendPage(request.RequestID, outcome);
+
+    // After an action the window asks for all its pages anyway. A Browse only brings one of them, and the others can have changed too.
+    if (request.Action != Packets::Action::Browse)
+        _isChangePending = false;
+
+    // Last, because new items get their places while the list is built
+    SaveArrangement();
 }
 
 DigitalStorage::Outcome DigitalStorage::Execute(Packets::Request const& request)
@@ -1329,17 +1539,29 @@ DigitalStorage::Outcome DigitalStorage::Execute(Packets::Request const& request)
             return {};
         case Packets::Action::Expand:
             return Expand(request.Count);
+        case Packets::Action::SellJunk:
+            return SellJunk(request.Target);
+        case Packets::Action::Retired:
+            return Refuse("That is not possible any more.");
         default:
             break;
     }
 
+    // A macro only knows the kind of item
+    bool const isAnyOfKind = !request.ItemLowGUID && (request.Action == Packets::Action::Use || request.Action == Packets::Action::Equip);
     auto itr = _stacks.find(request.ItemLowGUID);
+    if (isAnyOfKind)
+        if (auto stacks = _stacksByEntry.find(request.Count); stacks != _stacksByEntry.end())
+            itr = _stacks.find(stacks->second.front());
+
     if (itr == _stacks.end())
     {
-        if (!FindCarried(request.ItemLowGUID))
-            return Refuse("You do not have that item any more.");
+        Item const* carried = isAnyOfKind ? _owner->GetItemByEntry(request.Count) : FindCarried(request.ItemLowGUID);
+        // The client uses it from the bags anyway, see Use
+        if (carried && isAnyOfKind && request.Action == Packets::Action::Use)
+            return {};
 
-        return Refuse(request.Action == Packets::Action::SetTag ? "Only stored items can have a tag." : "You have that item at hand already.");
+        return Refuse(carried ? "You have that item at hand already." : ITEM_IS_GONE);
     }
 
     switch (request.Action)
@@ -1348,14 +1570,10 @@ DigitalStorage::Outcome DigitalStorage::Execute(Packets::Request const& request)
             return Withdraw(itr, request);
         case Packets::Action::Split:
             return Split(itr, request.Count);
-        case Packets::Action::SetTag:
-            itr->second.Tag = CleanTag(request.Text);
-            _changedStacks.insert(itr->first);
-            return {};
         case Packets::Action::Use:
             return Use(itr);
         case Packets::Action::Equip:
-            return Equip(itr);
+            return Equip(itr, Player::IsEquipmentPos(request.DestBag, request.DestSlot) ? request.DestSlot : uint8(NULL_SLOT));
         case Packets::Action::Sell:
             return Sell(itr, request.Count, request.Target);
         case Packets::Action::Destroy:
@@ -1369,7 +1587,7 @@ DigitalStorage::Outcome DigitalStorage::StoreOne(ObjectGuid::LowType guid)
 {
     Item* item = FindCarried(guid);
     if (!item)
-        return Refuse("You do not have that item any more.");
+        return Refuse(ITEM_IS_GONE);
 
     if (std::string_view const refusal = GetStoreRefusal(item); !refusal.empty())
         return Refuse(refusal);
@@ -1387,7 +1605,7 @@ DigitalStorage::Outcome DigitalStorage::StoreOne(ObjectGuid::LowType guid)
         return Refuse("That item is on your action bar.");
 
     if (!StoreFromBags(item))
-        return Refuse("Your storage is full.");
+        return Refuse(INVENTORY_IS_FULL);
 
     // One in another slot was taken out too. It can be in a mail that is being written, which only the client knows.
     if (!left)
@@ -1397,10 +1615,9 @@ DigitalStorage::Outcome DigitalStorage::StoreOne(ObjectGuid::LowType guid)
 
 DigitalStorage::Outcome DigitalStorage::ToggleFavorite(ObjectGuid::LowType guid)
 {
-    auto itr = _stacks.find(guid);
-    Item const* item = itr != _stacks.end() ? itr->second.Object : FindCarried(guid);
+    Item const* item = FindListed(guid);
     if (!item)
-        return Refuse("You do not have that item any more.");
+        return Refuse(ITEM_IS_GONE);
 
     uint32 const entry = item->GetEntry();
     if (!_favorites.erase(entry))
@@ -1418,11 +1635,12 @@ DigitalStorage::Outcome DigitalStorage::ToggleFavorite(ObjectGuid::LowType guid)
 DigitalStorage::Outcome DigitalStorage::TidyUp()
 {
     _takenOut.clear();
+    _received.Clear();
 
     // joining stacks first makes room for more
     Restack();
     uint32 moves = std::numeric_limits<uint32>::max();
-    return StoreMaterials(moves) ? Outcome() : Refuse("Your storage is full.");
+    return StoreMaterials(moves) ? Outcome() : Refuse(INVENTORY_IS_FULL);
 }
 
 DigitalStorage::Outcome DigitalStorage::Withdraw(StackMap::iterator itr, Packets::Request const& request)
@@ -1438,7 +1656,7 @@ DigitalStorage::Outcome DigitalStorage::Withdraw(StackMap::iterator itr, Packets
         return Refuse(Describe(EQUIP_ERR_WRONG_SLOT));
 
     Item* taken;
-    ItemTemplate const* itemTemplate = itr->second.Object->GetTemplate();
+    ItemTemplate const* itemTemplate = itr->second->GetTemplate();
     InventoryResult result = TakeOut(itr, request.Count, bag, slot, taken);
     // Storing something else can move the stacks in memory
     if (result == EQUIP_ERR_INV_FULL && bag == NULL_BAG && MakeRoom(itemTemplate, 1, nullptr, false))
@@ -1453,12 +1671,12 @@ DigitalStorage::Outcome DigitalStorage::Withdraw(StackMap::iterator itr, Packets
 
 DigitalStorage::Outcome DigitalStorage::Split(StackMap::iterator itr, uint32 count)
 {
-    Item* item = itr->second.Object;
+    Item* item = itr->second;
     if (!count || count >= item->GetCount())
         return Refuse("You cannot split it like that.");
 
     if (!GetFreeStacks())
-        return Refuse("Your storage is full.");
+        return Refuse(INVENTORY_IS_FULL);
 
     Item* part = CopyPart(item, count);
     if (!part)
@@ -1466,7 +1684,7 @@ DigitalStorage::Outcome DigitalStorage::Split(StackMap::iterator itr, uint32 cou
 
     item->SetCount(item->GetCount() - count);
     MarkChanged(item);
-    AddStack(part, itr->second.Tag);
+    AddStack(part);
     return {};
 }
 
@@ -1474,20 +1692,19 @@ void DigitalStorage::Restack()
 {
     for (auto const& [entry, stacks] : _stacksByEntry)
     {
-        if (stacks.size() < 2 || !IsMergeable(sObjectMgr->GetItemTemplate(entry)))
+        if (stacks.size() < 2 || !InventoryArrangement::IsMergeable(sObjectMgr->GetItemTemplate(entry)))
             continue;
 
-        // Each stack only looks at the kept ones with its tag. All against all takes too long, the storage has no limit.
-        std::unordered_map<std::string, std::vector<Item*>> keptByTag;
+        // Each stack only looks at those with room left. All against all takes too long, the storage has no limit.
+        std::vector<Item*> kept;
         for (ObjectGuid::LowType guid : std::vector(stacks))
         {
             auto itr = _stacks.find(guid);
-            Item* item = itr->second.Object;
+            Item* item = itr->second;
             uint32 const count = item->GetCount();
             if (count >= MAX_STACK_COUNT)
                 continue;
 
-            std::vector<Item*>& kept = keptByTag[itr->second.Tag];
             uint32 left = count;
             for (Item* target : kept)
                 if (!(left = FillUp(target, item, left)))
@@ -1515,7 +1732,7 @@ DigitalStorage::Outcome DigitalStorage::Expand(uint32 quotedPrice)
 {
     uint32 const slots = GetNextUpgradeSlots();
     if (!slots)
-        return Refuse("Your storage cannot grow any further.");
+        return Refuse("Your inventory cannot grow any further.");
 
     uint32 const price = sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_UPGRADE_COST);
     if (quotedPrice != price)
@@ -1544,10 +1761,10 @@ DigitalStorage::Outcome DigitalStorage::SetCraftSource(uint32 source)
 /// Puts one of these items in the bags. The client uses it from there: only it can open a loot window or a quest, and ask for a target.
 DigitalStorage::Outcome DigitalStorage::Use(StackMap::iterator itr)
 {
-    Item* item = itr->second.Object;
+    Item* item = itr->second;
     ItemTemplate const* itemTemplate = item->GetTemplate();
     if (itemTemplate->GetInventoryType() != INVTYPE_NON_EQUIP)
-        return Equip(itr);
+        return Equip(itr, NULL_SLOT);
 
     if (!IsUsable(itemTemplate) && !itemTemplate->GetPageText())
         return Refuse("That item cannot be used.");
@@ -1570,9 +1787,9 @@ DigitalStorage::Outcome DigitalStorage::Use(StackMap::iterator itr)
     return outcome;
 }
 
-DigitalStorage::Outcome DigitalStorage::Equip(StackMap::iterator itr)
+DigitalStorage::Outcome DigitalStorage::Equip(StackMap::iterator itr, uint8 wantedSlot)
 {
-    Item* item = itr->second.Object;
+    Item* item = itr->second;
     if (item->GetTemplate()->GetInventoryType() == INVTYPE_AMMO)
     {
         // Arrows are not worn, but the client only shoots with those in the bags
@@ -1595,9 +1812,9 @@ DigitalStorage::Outcome DigitalStorage::Equip(StackMap::iterator itr)
 
         MoveScope scope(_isMoving);
         uint16 dest;
-        InventoryResult const result = _owner->CanEquipItem(NULL_SLOT, dest, item, !item->IsBag());
+        InventoryResult const result = _owner->CanEquipItem(wantedSlot, dest, item, !item->IsBag());
         // without a free slot for a bag the core says that it cannot be equipped at all
-        if (item->IsBag() && (result == EQUIP_ERR_NO_SLOT_AVAILABLE || result == EQUIP_ERR_NOT_EQUIPPABLE))
+        if (item->IsBag() && wantedSlot == NULL_SLOT && (result == EQUIP_ERR_NO_SLOT_AVAILABLE || result == EQUIP_ERR_NOT_EQUIPPABLE))
             return Refuse("All your bag slots are taken.");
         if (result != EQUIP_ERR_OK)
             return Refuse(Describe(result));
@@ -1609,10 +1826,19 @@ DigitalStorage::Outcome DigitalStorage::Equip(StackMap::iterator itr)
 
     ObjectGuid const guid = taken->GetGUID();
 
-    WorldPackets::Item::AutoEquipItem packet{ WorldPacket(CMSG_AUTOEQUIP_ITEM) };
-    packet.PackSlot = taken->GetBagSlot();
-    packet.Slot = taken->GetSlot();
-    _owner->GetSession()->HandleAutoEquipItemOpcode(packet);
+    if (wantedSlot != NULL_SLOT)
+    {
+        // making room for the unequipped item must not take the new one away
+        KeepInBags keepInBags(*this, taken);
+        _owner->SwapItem(taken->GetPos(), uint16(INVENTORY_SLOT_BAG_0 << 8 | wantedSlot));
+    }
+    else
+    {
+        WorldPackets::Item::AutoEquipItem packet{ WorldPacket(CMSG_AUTOEQUIP_ITEM) };
+        packet.PackSlot = taken->GetBagSlot();
+        packet.Slot = taken->GetSlot();
+        _owner->GetSession()->HandleAutoEquipItemOpcode(packet);
+    }
 
     taken = _owner->GetItemByGuid(guid);
     if (!taken || !Player::IsInventoryPos(taken->GetPos()))
@@ -1622,35 +1848,131 @@ DigitalStorage::Outcome DigitalStorage::Equip(StackMap::iterator itr)
     return Refuse("It could not be equipped and is in your inventory now.");
 }
 
-DigitalStorage::Outcome DigitalStorage::Sell(StackMap::iterator itr, uint32 count, ObjectGuid vendorGuid)
+DigitalStorage::Outcome DigitalStorage::TurnToMerchant(ObjectGuid vendorGuid)
 {
-    Creature* vendor = _owner->GetNPCIfCanInteractWith(vendorGuid, UNIT_NPC_FLAG_VENDOR);
+    Creature const* vendor = _owner->GetNPCIfCanInteractWith(vendorGuid, UNIT_NPC_FLAG_VENDOR);
     if (!vendor)
         return Refuse("You are too far away from the merchant.");
 
-    if ((vendor->GetCreatureTemplate()->flags_extra & CREATURE_FLAG_EXTRA_NO_SELL_VENDOR) || !itr->second.Object->GetSellPrice(true))
-        return Refuse("The merchant does not want that item.");
+    if (vendor->GetCreatureTemplate()->flags_extra & CREATURE_FLAG_EXTRA_NO_SELL_VENDOR)
+        return Refuse("This merchant does not buy anything.");
 
-    Item* taken = nullptr;
-    if (Outcome outcome = TakeToFreeSlot(itr, count, taken); outcome.Status != Packets::Status::Ok)
+    if (_owner->HasUnitState(UNIT_STATE_DIED))
+        _owner->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
+
+    return {};
+}
+
+bool DigitalStorage::HasRoomForMoney(uint64 money) const
+{
+    return _owner->GetMoney() + money < MAX_MONEY_AMOUNT;
+}
+
+void DigitalStorage::HandOver(Item* item, uint32 money)
+{
+    _owner->ItemRemovedQuestCheck(item->GetEntry(), item->GetCount());
+    _owner->AddItemToBuyBackSlot(item);
+    // the client has no object yet for what was stored
+    if (!item->IsInWorld())
+        item->SendUpdateToPlayer(_owner);
+
+    _owner->ModifyMoney(money);
+    _owner->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_MONEY_FROM_VENDORS, money);
+}
+
+DigitalStorage::Outcome DigitalStorage::Sell(StackMap::iterator itr, uint32 count, ObjectGuid vendorGuid)
+{
+    if (Outcome outcome = TurnToMerchant(vendorGuid); outcome.Status != Packets::Status::Ok)
         return outcome;
 
-    WorldPackets::Item::SellItem packet{ WorldPacket(CMSG_SELL_ITEM) };
-    packet.VendorGUID = vendorGuid;
-    packet.ItemGUID = taken->GetGUID();
-    _owner->GetSession()->HandleSellItemOpcode(packet);
+    Item const* item = itr->second;
+    uint32 const price = item->GetSellPrice(true);
+    if (!price)
+        return Refuse("The merchant does not want that item.");
 
-    taken = _owner->GetItemByGuid(packet.ItemGUID);
-    if (!taken)
-        return {};
+    // All of it in one go, and the merchant gives all of it back: a stack in here never passes a slot
+    count = count ? std::min(count, item->GetCount()) : item->GetCount();
+    uint64 const money = uint64(price) * count;
+    if (!HasRoomForMoney(money))
+        return Refuse(TOO_MUCH_MONEY);
 
-    KeepWithdrawn(taken->GetEntry());
-    return Refuse("The merchant did not take it. It is in your inventory now.");
+    Item* sold = Detach(itr, count);
+    if (!sold)
+        return Refuse("The merchant did not take it.");
+
+    HandOver(sold, uint32(money));
+    return {};
+}
+
+DigitalStorage::Outcome DigitalStorage::SellJunk(ObjectGuid vendorGuid)
+{
+    if (Outcome outcome = TurnToMerchant(vendorGuid); outcome.Status != Packets::Status::Ok)
+        return outcome;
+
+    std::unordered_set<uint32> const actionBarEntries = GetActionBarEntries();
+    uint32 const ammo = _owner->GetUInt32Value(PLAYER_AMMO_ID);
+
+    std::vector<std::pair<uint64 /*money*/, ObjectGuid>> junk;
+    auto add = [&](Item const* item)
+    {
+        uint32 const price = item->GetTemplate()->GetQuality() == ITEM_QUALITY_POOR ? item->GetSellPrice(true) : 0;
+        if (!price)
+            return;
+
+        uint32 const entry = item->GetEntry();
+        if (entry == ammo || actionBarEntries.contains(entry) || IsUsedBySpell(item) || _owner->IsInEquipmentSet(item->GetGUID()))
+            return;
+
+        if (item->GetOwnerGUID() != _owner->GetGUID() || item->IsNotEmptyBag() || item->IsRefundable() || item->m_lootGenerated || _owner->GetLootGUID() == item->GetGUID())
+            return;
+
+        junk.emplace_back(uint64(price) * item->GetCount(), item->GetGUID());
+    };
+    VisitBagItems(_owner, add);
+    VisitItems(add);
+    if (junk.empty())
+        return Refuse("You have no gray items to sell.");
+
+    // The merchant keeps only the last few for the player to buy back, so these are the most valuable
+    std::ranges::sort(junk);
+
+    uint64 earned = 0;
+    uint32 sold = 0;
+    for (auto const& [value, guid] : junk)
+    {
+        // a script that sees the money come in can do anything to the other items
+        auto itr = _stacks.find(guid.GetCounter());
+        Item* item = itr != _stacks.end() ? itr->second : _owner->GetItemByGuid(guid);
+        if (!item)
+            continue;
+
+        uint32 const count = item->GetCount();
+        uint64 const money = uint64(item->GetSellPrice(true)) * count;
+        if (!HasRoomForMoney(money))
+            break;
+
+        if (itr != _stacks.end())
+            Detach(itr, count);
+        else
+        {
+            _owner->RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
+            RemoveItemFromUpdateQueueOf(item, _owner);
+        }
+
+        HandOver(item, uint32(money));
+        earned += money;
+        sold += count;
+    }
+
+    if (!sold)
+        return Refuse(TOO_MUCH_MONEY);
+
+    return { .Message = Trinity::StringFormat("Sold {} gray {} for {}.", sold, sold == 1 ? "item" : "items", FormatMoney(earned)) };
 }
 
 DigitalStorage::Outcome DigitalStorage::Destroy(StackMap::iterator itr, uint32 count)
 {
-    Item const* item = itr->second.Object;
+    Item const* item = itr->second;
     if (item->GetTemplate()->HasFlag(ITEM_FLAG_NO_USER_DESTROY))
         return Refuse("That item cannot be destroyed.");
 
@@ -1664,7 +1986,6 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
     page.RequestID = requestId;
     page.Status = outcome.Status;
     page.Message = outcome.Message;
-    _isPagePending = false;
 
     if (!IsActive())
     {
@@ -1677,115 +1998,57 @@ void DigitalStorage::SendPage(uint32 requestId, Outcome const& outcome)
     page.UpgradeSlots = GetNextUpgradeSlots();
     page.UpgradePrice = page.UpgradeSlots ? sWorld->getIntConfig(CONFIG_DIGITAL_STORAGE_UPGRADE_COST) : 0;
 
-    struct Candidate
-    {
-        ObjectGuid::LowType Guid;
-        Item const* Object;
-        std::string_view Tag;                               ///< only what is stored has one
-        ItemTemplate const* Template;
-        Packets::Category Category;
-        std::string Name;
-        bool Favorite;
-    };
+    if (_browse->View.Sort == Packets::SortOrder::Own)
+        PlaceNewItems();
 
-    WorldSession const* session = _owner->GetSession();
-    std::wstring search;
-    Utf8toWStr(_browse->Search, search);
-    wstrToLower(search);
+    InventoryList list(_owner, GetMarks(), _browse->View);
+    list.Reserve(_stacks.size());
+    VisitListed([&](Item const* item) { list.Add(item); });
 
-    std::vector<Candidate> candidates;
-    candidates.reserve(_stacks.size());
-    auto add = [&](Item const* item, std::string_view tag)
-    {
-        ItemTemplate const* itemTemplate = item->GetTemplate();
-        Candidate candidate{ .Guid = item->GetGUID().GetCounter(), .Object = item, .Tag = tag, .Template = itemTemplate, .Category = StoredItemText::GetCategory(itemTemplate), .Name = GetDisplayName(item, session),
-            .Favorite = _favorites.contains(item->GetEntry()) };
-        if (_browse->Category == Packets::Category::Favorite ? !candidate.Favorite : _browse->Category != Packets::Category::All && _browse->Category != candidate.Category)
-            return;
-
-        if (!search.empty() && !Utf8FitTo(candidate.Name, search) && !Utf8FitTo(tag, search) && std::to_string(candidate.Template->GetId()) != _browse->Search)
-            return;
-
-        candidates.push_back(std::move(candidate));
-    };
-
-    // One list for the player, who does not see where an item is
-    auto addCarried = [&](Item const* item)
-    {
-        if (item->GetEntry() != INVENTORY_BAG)
-            add(item, "");
-    };
-    VisitBagItems(_owner, addCarried);
-    VisitKeys(_owner, addCarried);
-    for (auto const& [guid, stack] : _stacks)
-        add(stack.Object, stack.Tag);
-
-    page.Total = uint32(candidates.size());
+    std::vector<InventoryList::Row> const& rows = list.GetRows();
+    page.Total = uint32(rows.size());
     page.Offset = _browse->Offset;
     if (page.Offset >= page.Total)
         page.Offset = page.Total ? (page.Total - 1) / _browse->PageSize * _browse->PageSize : 0;
 
-    auto compare = [this](Candidate const& left, Candidate const& right)
-    {
-        if (left.Favorite != right.Favorite)
-            return left.Favorite;
+    std::size_t const end = std::min<std::size_t>(std::size_t(page.Offset) + _browse->PageSize, rows.size());
+    list.Sort(end);
 
-        switch (_browse->Sort)
-        {
-            case Packets::SortOrder::Quality:
-                if (left.Template->GetQuality() != right.Template->GetQuality())
-                    return left.Template->GetQuality() > right.Template->GetQuality();
-                break;
-            case Packets::SortOrder::Count:
-                if (left.Object->GetCount() != right.Object->GetCount())
-                    return left.Object->GetCount() > right.Object->GetCount();
-                break;
-            case Packets::SortOrder::Category:
-                if (left.Category != right.Category)
-                    return left.Category < right.Category;
-                break;
-            case Packets::SortOrder::Tag:
-                // without a tag last
-                if (left.Tag != right.Tag)
-                    return left.Tag.empty() == right.Tag.empty() ? left.Tag < right.Tag : right.Tag.empty();
-                break;
-            case Packets::SortOrder::ItemLevel:
-                if (left.Template->GetBaseItemLevel() != right.Template->GetBaseItemLevel())
-                    return left.Template->GetBaseItemLevel() > right.Template->GetBaseItemLevel();
-                break;
-            default:
-                break;
-        }
-
-        return std::tie(left.Name, left.Guid) < std::tie(right.Name, right.Guid);
-    };
-
-    std::size_t const end = std::min<std::size_t>(std::size_t(page.Offset) + _browse->PageSize, candidates.size());
-    std::ranges::partial_sort(candidates, candidates.begin() + end, compare);
-
+    page.Rows.reserve(end - page.Offset);
     for (std::size_t i = page.Offset; i < end; ++i)
     {
-        Candidate& candidate = candidates[i];
-        Item const* item = candidate.Object;
+        InventoryList::Row const& listed = rows[i];
+        Item const* item = listed.Object;
 
         Packets::PageRow& row = page.Rows.emplace_back();
-        row.ItemLowGUID = candidate.Guid;
+        row.ItemLowGUID = listed.Guid;
         row.Entry = item->GetEntry();
         row.Count = item->GetCount();
-        row.Quality = uint8(candidate.Template->GetQuality());
-        row.Favorite = candidate.Favorite;
-        row.Category = candidate.Category;
-        row.InventoryType = uint8(candidate.Template->GetInventoryType());
+        row.Quality = uint8(listed.Template->GetQuality());
+        row.Favorite = listed.IsFavorite;
+        row.Category = listed.Category;
+        row.InventoryType = uint8(listed.Template->GetInventoryType());
         row.Soulbound = item->IsSoulBound();
         row.Durability = item->GetUInt32Value(ITEM_FIELD_DURABILITY);
         row.MaxDurability = item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
         row.Link = GetLink(item, _owner->GetLevel());
-        row.Name = std::move(candidate.Name);
-        row.Icon = GetIconName(candidate.Template);
-        row.Tag = candidate.Tag;
+        row.Name = listed.Name;
+        row.Icon = GetIconName(listed.Template);
+        row.NewSerial = listed.NewSerial;
     }
+    page.Parts = list.GetParts();
+
+    // The page that follows already has the new groups
+    if (_isArrangementPending)
+        SendArrangement();
 
     _owner->SendDirectMessage(page.Write());
+}
+
+void DigitalStorage::SendArrangement()
+{
+    _isArrangementPending = false;
+    _owner->SendDirectMessage(Packets::Arrangement(_arrangement.HasOwnOrder(), _arrangement.GetGroups()).Write());
 }
 
 void DigitalStorage::SendCounts()

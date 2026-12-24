@@ -250,6 +250,10 @@ namespace LiveReload
         std::vector<std::string> entries;
         std::ranges::transform(_deletedEntries, std::back_inserter(entries), [](uint32 entry) { return std::to_string(entry); });
         report.NeedsRestart("item_template: deleted items stay usable until then: " + JoinFirst(entries));
+
+        if (std::ranges::find(_deletedEntries, DigitalStorage::INVENTORY_BAG) != _deletedEntries.end())
+            report.NeedsRestart(Trinity::StringFormat("item_template: WARNING, {} is the hidden bag that every character keeps the inventory in. Put the row back before the restart "
+                "(sql/updates/world/3.3.5/2026_12_24_00_world.sql), else the bag of every character is lost and what was in it goes to the storage or the mailbox.", DigitalStorage::INVENTORY_BAG));
     }
 
     void ItemReload::Commit(Report& report)

@@ -511,8 +511,10 @@ void WorldSession::HandleMailTakeItem(WorldPackets::Mail::MailTakeItem& takeItem
         player->RemoveMItem(it->GetGUID().GetCounter());
 
         uint32 count = it->GetCount();                      // save counts before store and possible merge with deleting
+        uint32 const entry = it->GetEntry();
         it->SetState(ITEM_UNCHANGED);                       // need to set this state, otherwise item cannot be removed later, if neccessary
         player->MoveItemToInventory(dest, it, true);
+        player->GetDigitalStorage()->OnItemReceived(entry);
 
         player->SaveInventoryAndGoldToDB(trans);
         player->_SaveMail(trans);

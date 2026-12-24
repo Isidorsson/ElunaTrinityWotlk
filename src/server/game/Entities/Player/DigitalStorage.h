@@ -20,9 +20,12 @@
 
 #include "DatabaseEnvFwd.h"
 #include "DigitalStoragePackets.h"
+#include "InventoryArrangement.h"
+#include "InventoryList.h"
 #include "ItemDefines.h"
 #include "ObjectGuid.h"
 #include "Optional.h"
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -59,7 +62,6 @@ class TC_GAME_API DigitalStorage
 {
 public:
     static constexpr uint32 MAX_STACK_COUNT = 1000;
-    static constexpr std::size_t MAX_TAG_LENGTH = 24;
     static constexpr std::size_t MAX_FAVORITES = 1000;
     static constexpr uint32 MIN_CARRIED_AMMO = 10;
     /// The hidden bag. Every character gets one and never sees it.
@@ -85,7 +87,14 @@ public:
     DigitalStorage(DigitalStorage const&) = delete;
     DigitalStorage& operator=(DigitalStorage const&) = delete;
 
+    /// Without the template of the hidden bag the players have fewer slots, and it cannot be loaded for those who wear it.
+    static void CheckInventoryBag();
+
+    /// The arrangement comes first: tags of older versions become groups when the items are loaded.
+    void LoadArrangementFromDB(PreparedQueryResult groups, PreparedQueryResult members, PreparedQueryResult places);
     void LoadFromDB(PreparedQueryResult capacity, PreparedQueryResult items, PreparedQueryResult favorites);
+    /// For an item in no slot whose bag is gone. Returns false, and leaves it alone, if it cannot be stored.
+    bool Rescue(Item* item);
     void SaveToDB(CharacterDatabaseTransaction trans);
     static void DeleteFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType playerGuid);
 
@@ -94,6 +103,8 @@ public:
     uint32 GetItemCountWithLimitCategory(uint32 limitCategory, Item const* skipItem) const;
     bool HasTotemCategory(uint32 totemCategory) const;
     bool HasDamagedItems() const;
+    /// Costs nothing: the client shows no price for what is stored.
+    void RepairAll();
     /// Returns the destroyed amount.
     uint32 DestroyItemCount(uint32 entry, uint32 count);
 
@@ -109,8 +120,8 @@ public:
     template<typename Visitor>
     void VisitItems(Visitor const& visit) const
     {
-        for (auto const& [guid, stack] : _stacks)
-            visit(stack.Object);
+        for (auto const& [guid, item] : _stacks)
+            visit(item);
     }
 
     // Also the rules of the account bank
@@ -121,7 +132,24 @@ public:
     Item* CopyPart(Item const* source, uint32 count) const;
     bool IsOwnerBusy(bool allowTrade = false) const;
 
+    // For the account bank, which moves stacks of more than a slot can hold
+    /// Returns nullptr if there is no such item here.
+    Item* FindStored(ObjectGuid::LowType guid) const;
+    /// Returns why a stack from elsewhere cannot be stored, or an empty text.
+    std::string_view GetMoveInRefusal(Item* item) const;
+    /// Takes an item that is in no slot. It can be joined with others, so it must not be used afterwards.
+    void MoveIn(Item* item);
+    /// Gives a stored item, or a part of it, away. It is in no slot and does not count as carried any more. Without a count it is all of it.
+    /// Returns nullptr, with nothing changed, if the part could not be made.
+    Item* MoveOut(Item* item, uint32 count = 0);
+    /// Every material in the slots and in here that the player does not need at hand.
+    std::vector<Item*> GetMaterialsForBank() const;
+
     void Update();
+    /// For what comes from outside, not for moves between the slots, the storage and the banks.
+    void OnItemReceived(uint32 entry);
+    /// The filter for quest items depends on it.
+    void OnQuestLogChanged() { _isChangePending = true; }
     /// What the player took out of a bank or the storage is not put away again: materials until the player tidies up or
     /// stores them. When others need room nothing of it goes for a short while, and after that it goes last.
     void KeepWithdrawn(uint32 entry);
@@ -131,19 +159,13 @@ public:
     void SetMailbox(ObjectGuid guid) { _mailbox = guid; }
 
 private:
-    struct Stack
-    {
-        Item* Object = nullptr;
-        std::string Tag;
-    };
+    static constexpr std::string_view ITEM_IS_GONE = "You do not have that item any more.";
 
     struct Browse
     {
         uint32 Offset = 0;
         uint8 PageSize = 0;
-        WorldPackets::DigitalStorage::Category Category = WorldPackets::DigitalStorage::Category::All;
-        WorldPackets::DigitalStorage::SortOrder Sort = WorldPackets::DigitalStorage::SortOrder::Name;
-        std::string Search;
+        InventoryList::View View;
     };
 
     /// What a request ended with. The message is empty if all went well.
@@ -160,9 +182,11 @@ private:
         Later
     };
 
-    using StackMap = std::unordered_map<ObjectGuid::LowType, Stack>;
+    using StackMap = std::unordered_map<ObjectGuid::LowType, Item*>;
 
     static Outcome Refuse(std::string_view message);
+
+    void TurnTagsIntoGroups(std::map<std::string, std::vector<uint32>> const& entriesByTag);
 
     bool IsActive() const;
     /// The size that was bought is kept meanwhile, for when there is a limit again.
@@ -172,30 +196,40 @@ private:
 
     // Rules
     bool IsOnActionBar(uint32 entry) const;
+    std::unordered_set<uint32> GetActionBarEntries() const;
     bool IsUsedBySpell(Item const* item) const;
     /// For items the player did not point at.
     bool CanLeaveBagsUnasked(Item const* item, bool allowUsable) const;
     bool WasJustWithdrawn(uint32 entry) const;
     /// For an item in the bags or on the keyring. Worn items and the hidden bag are not found.
     Item* FindCarried(ObjectGuid::LowType guid) const;
+    /// For an item of the list, wherever it is.
+    Item* FindListed(ObjectGuid::LowType guid) const;
+    /// All items of the list.
+    void VisitListed(std::function<void(Item const*)> const& visit) const;
     /// How much of an item from the bags goes into stacks that are already here.
     uint32 GetRoomInStacks(Item const* item) const;
+    bool HasRoomFor(Item const* item) const;
 
     // Moves. All of them leave the player and the storage in a state that can be saved.
-    void AddStack(Item* item, std::string tag);
+    void AddStack(Item* item);
     Item* RemoveStack(StackMap::iterator itr);
     /// The item is gone for the player and is deleted from the database with the next save.
     void DiscardItem(Item* item);
     /// Adds this amount of the item to a stored one that is the same. Returns what is left of it.
     uint32 FillUp(Item* target, Item const* item, uint32 count);
     /// Returns what is left of the item after filling up the stacks that are the same.
-    uint32 MergeInto(std::string_view tag, Item const* item);
+    uint32 MergeIntoStacks(Item const* item);
+    /// For an item in no slot, with enough room for it.
+    void Keep(Item* item);
     bool StoreFromBags(Item* item);
     /// Takes at most one normal stack. If it does not fit, nothing has changed.
     InventoryResult TakeOut(StackMap::iterator itr, uint32 count, uint8 bag, uint8 slot, Item*& taken);
     /// For actions of the normal item handlers, they need the item alone in a slot.
     Outcome TakeToFreeSlot(StackMap::iterator itr, uint32 count, Item*& taken);
     void DestroyPart(StackMap::iterator itr, uint32 count);
+    /// Splits a part off, or takes the whole stack out. Returns nullptr if the part could not be made.
+    Item* Detach(StackMap::iterator itr, uint32 count);
     /// Brings back what the player has at hand: ammunition and items on the action bars.
     void RefillBags();
     void OnContentChanged();
@@ -218,6 +252,21 @@ private:
     void LiftItem(Item* item);
     bool MoveTo(Item* item, uint16 place);
 
+    // Arrangement, in DigitalStorageArranging.cpp. Nothing moves, so none of it depends on what the player is doing.
+    static bool IsArranging(WorldPackets::DigitalStorage::Action action);
+    Outcome Arrange(WorldPackets::DigitalStorage::Request const& request);
+    Outcome Place(Item const* item, Item const* before);
+    Outcome SetGroup(Item const* item, uint32 group);
+    Outcome SaveGroup(uint32 group, std::string const& text, Item const* member);
+    Outcome MoveGroup(uint32 group, uint32 before);
+    bool HasGroup(uint32 group) const;
+    /// Gives every item its place in the list as it is sorted now, whatever is filtered out.
+    void KeepOrder();
+    /// What has no place in the own order goes to its end.
+    void PlaceNewItems();
+    void SaveArrangement();
+    InventoryList::Marks GetMarks() const { return { .Arrangement = _arrangement, .Favorites = _favorites, .Received = _received }; }
+
     // Requests
     Outcome Execute(WorldPackets::DigitalStorage::Request const& request);
     Outcome StoreOne(ObjectGuid::LowType guid);
@@ -230,12 +279,20 @@ private:
     Outcome Expand(uint32 quotedPrice);
     Outcome SetCraftSource(uint32 source);
     Outcome Use(StackMap::iterator itr);
-    Outcome Equip(StackMap::iterator itr);
+    /// NULL_SLOT: the game chooses the slot.
+    Outcome Equip(StackMap::iterator itr, uint8 wantedSlot);
+    /// Refuses if there is nobody who buys something.
+    Outcome TurnToMerchant(ObjectGuid vendorGuid);
     Outcome Sell(StackMap::iterator itr, uint32 count, ObjectGuid vendorGuid);
+    Outcome SellJunk(ObjectGuid vendorGuid);
+    bool HasRoomForMoney(uint64 money) const;
+    /// The normal sale, for an item that is in no slot. The merchant offers it to be bought back.
+    void HandOver(Item* item, uint32 money);
     Outcome Destroy(StackMap::iterator itr, uint32 count);
 
     // Messages
     void SendPage(uint32 requestId, Outcome const& outcome);
+    void SendArrangement();
     void SendCounts();
     bool IsRequestTooSoon();
 
@@ -255,6 +312,8 @@ private:
     ObjectGuid _mailbox;                                    ///< the last one the player opened
     /// Entries that come first in the list. The mark is not on the item, so it survives every move.
     std::unordered_set<uint32> _favorites;
+    InventoryArrangement _arrangement;
+    ReceivedItems _received;
 
     // Changes since the last save
     std::unordered_set<ObjectGuid::LowType> _changedStacks;
@@ -267,7 +326,8 @@ private:
 
     // Client
     bool _isAnnounced;
-    bool _isPagePending;
+    bool _isChangePending;
+    bool _isArrangementPending;
     bool _areCountsPending;
     bool _areFavoritesPending;
     bool _isCraftSourcePending;

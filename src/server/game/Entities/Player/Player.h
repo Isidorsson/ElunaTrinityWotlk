@@ -745,6 +745,9 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE,
     PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_ITEMS,
     PLAYER_LOGIN_QUERY_LOAD_DIGITAL_STORAGE_FAVORITES,
+    PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUPS,
+    PLAYER_LOGIN_QUERY_LOAD_INVENTORY_GROUP_ITEMS,
+    PLAYER_LOGIN_QUERY_LOAD_INVENTORY_PLACES,
     PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK,
     MAX_PLAYER_LOGIN_QUERY
 };
@@ -2334,7 +2337,10 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void _LoadAuras(PreparedQueryResult auraResult, uint32 timediff);
         void _LoadGlyphAuras();
         void _LoadBoundInstances(PreparedQueryResult result);
-        void _LoadInventory(PreparedQueryResult result, uint32 timeDiff);
+        /// Returns what was in a hidden bag that is not there any more. It still has its row in the database, but no place.
+        std::vector<Item*> _LoadInventory(PreparedQueryResult result, uint32 timeDiff);
+        void _PlaceHomelessItems(std::vector<Item*> const& items);
+        void _MailProblematicItems(CharacterDatabaseTransaction trans, std::list<Item*> items);
         void _LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mailItemsResult);
         static Item* _LoadMailedItem(ObjectGuid const& playerGuid, Player* player, uint32 mailId, Mail* mail, Field* fields);
         void _LoadQuestStatus(PreparedQueryResult result);
